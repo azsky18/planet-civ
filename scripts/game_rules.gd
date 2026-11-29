@@ -832,9 +832,14 @@ func food_income() -> int:
 
 # ---------------------------------------------------------------- 보급과 배분
 
-## 보급권 칸 집합 (칸 -> true)
+## 보급권 칸 집합 (칸 -> true). 야영지가 하나도 없을 때(떠도는 무리)는 무리 전체가 국가 창고를 함께 지고 다니는 것으로 보고
+## 모든 부족민 칸을 보급권으로 친다: 채집·사냥한 식량이 국가 창고로 들어가고, 부족민은 어디서든 창고에서 먹는다.
 func supply_area() -> Dictionary:
 	var out := {}
+	if camps.is_empty():
+		for u in player_units():
+			out[u.tile] = true
+		return out
 	for c in camps:
 		for j in within(c.tile, c.radius + SUPPLY_EXTRA):
 			out[j] = true
@@ -842,6 +847,8 @@ func supply_area() -> Dictionary:
 
 
 func in_supply(t: int) -> bool:
+	if camps.is_empty():
+		return true
 	for c in camps:
 		if within(c.tile, c.radius + SUPPLY_EXTRA).has(t):
 			return true

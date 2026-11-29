@@ -45,8 +45,14 @@ func _init() -> void:
 	check(absf(GameRules.win_chance(0.5, 3, 3) - 0.5) < 1e-6, "같은 힘, 같은 체력이면 50%")
 	check(GameRules.win_chance(0.25, 3, 3) < 0.2, "방어가 셋 배면 승률 낮음")
 
-	# 야영지
+	# 야영지 전 (떠도는 무리): 채집·사냥한 식량도 국가 창고로
 	var a: GameRules.Unit = gr.player_units()[0]
+	check(gr.in_supply(a.tile) and gr.food_store == 0, "야영지 전에는 무리 전체가 보급권")
+	var hunt0: int = gr._take_meat(a, 6)
+	check(hunt0 == 6 and gr.food_store == 6 and a.carry == GameRules.START_CARRY, "야영지 전에 사냥한 고기가 국가 창고로")
+	gr.food_store = 0
+
+	# 야영지
 	var b: GameRules.Unit = gr.player_units()[1]
 	var camp: GameRules.Camp = gr.found_camp(a)
 	check(camp != null and camp.pop == 1, "야영지 설치, 인구 1")
