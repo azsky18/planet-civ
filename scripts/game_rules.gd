@@ -354,7 +354,10 @@ func move_cost(i: int) -> int:
 	return 1
 
 
-## 문명3 방어 보정: 구릉 +50%, 산지 +100%, 숲·밀림·습지 +25%, 강변 +25%
+## 지형 방어 보정: 구릉 +50%, 산지 +100%, 숲·밀림·습지 +25%.
+## 강은 칸이 아니라 변에 흐르므로 강변 칸 자체에는 보정이 없고, 강을 건너 공격받을 때만 RIVER_CROSS_DEFENSE 를 더한다.
+const RIVER_CROSS_DEFENSE := 0.5
+
 func terrain_defense(i: int) -> float:
 	var m: float = 1.0
 	if gen.relief[i] == 1:
@@ -364,9 +367,19 @@ func terrain_defense(i: int) -> float:
 	var v: int = gen.veg[i]
 	if v == L.Veg.FOREST or v == L.Veg.WETLAND:
 		m += 0.25
-	if gen.is_river[i] == 1:
-		m += 0.25
 	return m
+
+
+## 이웃한 두 칸 a, b 사이의 변에 강이 흐르는가
+func river_between(a: int, b: int) -> bool:
+	if gen.is_river[a] == 0:
+		return false
+	var off: int = hs.nb_offsets[a]
+	var deg: int = hs.nb_offsets[a + 1] - off
+	for k in deg:
+		if hs.nb_list[off + k] == b:
+			return (gen.river_mask[a] >> k) & 1 == 1
+	return false
 
 
 func neighbors(i: int) -> PackedInt32Array:
@@ -1256,8 +1269,12 @@ func follow_path(u: Unit) -> void:
 
 # ---------------------------------------------------------------- 전투 (문명3 방식)
 
-func defense_of(u: Unit) -> float:
-	var d: float = float(u.info()["d"]) * terrain_defense(u.tile)
+## from_tile: 공격해 오는 칸 (-1 이면 모름). 그 칸과 방어 칸 사이에 강이 있으면 도하 공격이라 방어 +50%.
+func defense_of(u: Unit, from_tile: int = -1) -> float:
+	var m: float = terrain_defense(u.tile)
+	if from_tile >= 0 and river_between(u.tile, from_tile):
+		m += RIVER_CROSS_DEFENSE
+	var d: float = float(u.info()["d"]) * m
 	if u.side() == Side.PLAYER and camp_at(u.tile) != null:
 		d *= 1.25
 	return d
@@ -1341,7 +1358,7 @@ func attack_outcomes(att: Unit, def: Unit) -> Array:
 	var a: float = float(att.info()["a"])
 	if a <= 0.0:
 		return [0.0, 0.0, 0.0, 1.0]
-	var d: float = defense_of(def)
+	var d: float = defense_of(def, att.tile)
 	var def_ret: bool = can_retreat(def, att) and retreat_tile(def, att) >= 0
 	return fight_odds(a / (a + d), att.hp, def.hp, can_retreat(att, def), def_ret)
 
@@ -1356,7 +1373,7 @@ func attack(att: Unit, def: Unit) -> String:
 	var a: float = float(att.info()["a"])
 	if a <= 0.0 or att.mp <= 0:
 		return ""
-	var d: float = defense_of(def)
+	var d: float = defense_of(def, att.tile)
 	var p: float = a / (a + d)
 	var rounds: int = 0
 	var att_ret: bool = can_retreat(att, def)
@@ -1580,7 +1597,7 @@ func _predator_act(u: Unit) -> void:
 			if rng.randf() < float(u.info()["aggro"]):
 				var def: Unit = ps[0]
 				for p in ps:
-					if defense_of(p) * p.hp > defense_of(def) * def.hp:
+					if defense_of(p, u.tile) * p.hp > defense_of(def, u.tile) * def.hp:
 						def = p
 				attack(u, def)
 			return
