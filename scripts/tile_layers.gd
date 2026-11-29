@@ -19,7 +19,7 @@ const TEMP_NAMES := ["열대", "온대", "냉대", "한대"]
 enum Moist { ARID, SEMI, HUMID }
 const MOIST_NAMES := ["건조", "반건조", "습윤"]
 
-# 기복은 WorldGen.relief (0 평지, 1 구릉, 2 산지), 강은 WorldGen.river_mask 를 그대로 쓴다.
+# 기복은 WorldGen.relief (0 평지, 1 구릉, 2 산지, 경사로 정함; 평지 중 고원은 WorldGen.plateau), 강은 WorldGen.river_mask 를 그대로 쓴다.
 
 
 static func temp_band_of(t: float) -> int:
@@ -340,7 +340,7 @@ static func display_biome(gen: WorldGen, i: int) -> int:
 static func terrain_text(gen: WorldGen, i: int) -> String:
 	if gen.base[i] != Base.LAND:
 		return BASE_NAMES[gen.base[i]]
-	return "%s %s %s" % [TEMP_NAMES[gen.temp_band[i]], MOIST_NAMES[gen.moist[i]], WorldGen.RELIEF_NAMES[gen.relief[i]]]
+	return "%s %s %s" % [TEMP_NAMES[gen.temp_band[i]], MOIST_NAMES[gen.moist[i]], gen.relief_name(i)]
 
 
 static func structure_text(gen: WorldGen, i: int) -> String:

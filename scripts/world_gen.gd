@@ -65,7 +65,8 @@ var c_threshold: float = 0.0
 var is_lake := PackedByteArray()
 var is_marsh := PackedByteArray()
 var biome := PackedInt32Array()          # 표시용 (TileLayers.display_biome 결과)
-var relief := PackedByteArray()          # 0 평지, 1 구릉, 2 산지
+var relief := PackedByteArray()          # 0 평지, 1 구릉, 2 산지 (경사로 정함)
+var plateau := PackedByteArray()         # 1 = 고원 (relief 0 인 평지 덩어리, 비탈로 둘러싸임)
 
 # 타일 레이어 (규칙은 TileLayers)
 # 1층 지형·기후: 생성 때 정해지고 바뀌지 않는다. 기복은 relief, 강은 river_mask.
@@ -746,27 +747,95 @@ func _make_edge_rivers() -> void:
 # ---------------------------------------------------------------- 생물군계
 
 const RELIEF_NAMES := ["평지", "구릉", "산지"]
+const PLATEAU_NAME := "고원"
+# 기복은 높이가 아니라 경사로 정한다 (v9.9). 칸이 가장 낮은 이웃보다 얼마나 솟았는지(m).
+# 완만하게 높아진 곳은 높아도 평지다.
+const HILL_RISE_M := 250.0
+const MOUNTAIN_RISE_M := 750.0
+# 고원 = 평지 칸이 PLATEAU_MIN_TILES 개 이상 이어진 덩어리인데, 테두리의 PLATEAU_EDGE_SHARE 이상이
+# 아래로 떨어지는 비탈(구릉·산지 칸이고 그 칸이 덩어리보다 PLATEAU_DROP_M 이상 낮은 곳까지 내려감)인 것.
+const PLATEAU_MIN_TILES := 3
+const PLATEAU_MAX_TILES := 300
+const PLATEAU_EDGE_SHARE := 0.6
+const PLATEAU_DROP_M := 250.0
+
+
+## 이름: 평지 / 구릉 / 산지, 평지 중 고원 덩어리는 고원
+func relief_name(i: int) -> String:
+	if plateau.size() > i and plateau[i] == 1:
+		return PLATEAU_NAME
+	return RELIEF_NAMES[relief[i]]
+
+
+func _is_dry_land(i: int) -> bool:
+	return elevation[i] >= 0.0 and is_lake[i] == 0
 
 
 func _make_biomes() -> void:
 	biome.resize(n)
 	relief.resize(n)
 	relief.fill(0)
+	var h := PackedFloat32Array()
+	h.resize(n)
 	for i in n:
-		if elevation[i] < 0.0 or is_lake[i] == 1:
-			continue
-		var hm: float = height_m(i)
-		var rng_m: float = 0.0
+		h[i] = maxf(height_m(i), 0.0)
+	var low := PackedFloat32Array()
+	low.resize(n)
+	for i in n:
+		var mn: float = h[i]
 		for k in range(hs.nb_offsets[i], hs.nb_offsets[i + 1]):
-			var j: int = hs.nb_list[k]
-			rng_m = maxf(rng_m, hm - maxf(height_m(j), 0.0))
-		if hm > 1900.0 or (hm > 1000.0 and rng_m > 550.0):
+			mn = minf(mn, h[hs.nb_list[k]])
+		low[i] = mn
+		if not _is_dry_land(i):
+			continue
+		var rise: float = h[i] - mn
+		if rise > MOUNTAIN_RISE_M:
 			relief[i] = 2
-		elif hm > 650.0 or rng_m > 300.0:
+		elif rise > HILL_RISE_M:
 			relief[i] = 1
+	_make_plateaus(h, low)
 	_make_layers()
 	for i in n:
 		biome[i] = TileLayers.display_biome(self, i)
+
+
+## 평지 칸끼리 이어진 덩어리마다, 테두리 대부분이 아래로 떨어지는 비탈이면 고원으로 표시한다.
+func _make_plateaus(h: PackedFloat32Array, low: PackedFloat32Array) -> void:
+	plateau.resize(n)
+	plateau.fill(0)
+	var comp := PackedInt32Array()
+	comp.resize(n)
+	comp.fill(-1)
+	for i in n:
+		if comp[i] != -1 or not _is_dry_land(i) or relief[i] != 0:
+			continue
+		var stack := PackedInt32Array([i])
+		var mem := PackedInt32Array()
+		comp[i] = i
+		while stack.size() > 0:
+			var a: int = stack[stack.size() - 1]
+			stack.remove_at(stack.size() - 1)
+			mem.append(a)
+			for k in range(hs.nb_offsets[a], hs.nb_offsets[a + 1]):
+				var b: int = hs.nb_list[k]
+				if comp[b] == -1 and _is_dry_land(b) and relief[b] == 0:
+					comp[b] = i
+					stack.append(b)
+		if mem.size() < PLATEAU_MIN_TILES or mem.size() > PLATEAU_MAX_TILES:
+			continue
+		var edges: int = 0
+		var drops: int = 0
+		for a in mem:
+			for k in range(hs.nb_offsets[a], hs.nb_offsets[a + 1]):
+				var b: int = hs.nb_list[k]
+				if comp[b] == i:
+					continue
+				edges += 1
+				if _is_dry_land(b) and relief[b] >= 1 and low[b] < h[a] - PLATEAU_DROP_M:
+					drops += 1
+		if edges > 0 and float(drops) / edges >= PLATEAU_EDGE_SHARE:
+			for a in mem:
+				plateau[a] = 1
 
 
 ## 1층 지형·기후와 2층 잠재 식생을 정하고, 시작 식생은 잠재 식생과 같게 둔다.
