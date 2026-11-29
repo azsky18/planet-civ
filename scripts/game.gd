@@ -20,7 +20,6 @@ var _tag_nodes := {}             # 칸 -> Label3D (야영지·부족민 이름�
 var _mats := {}
 var _labels: Array = []          # 깊이 검사를 끈 글자와 체력 막대 (뒤쪽 숨김 대상)
 var _token_mesh: Mesh
-var _animal_mesh: Mesh
 var _res_mesh: Mesh
 var _camp_sig: String = "[]"
 
@@ -301,32 +300,12 @@ func _make_meshes() -> void:
 	body.height = s * 0.34
 	body.radial_segments = 12
 	_token_mesh = body
-	_animal_mesh = _quadruped(s)
 	var disc := CylinderMesh.new()
 	disc.top_radius = s * 0.1
 	disc.bottom_radius = s * 0.12
 	disc.height = s * 0.04
 	disc.radial_segments = 6
 	_res_mesh = disc
-
-
-## 몸통, 머리, 다리 네 개로 된 단순한 네발짐승 모양
-func _quadruped(s: float) -> ArrayMesh:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var parts := [
-		[Vector3(0, s * 0.02, 0), Vector3(s * 0.36, s * 0.15, s * 0.16)],
-		[Vector3(s * 0.22, s * 0.08, 0), Vector3(s * 0.13, s * 0.12, s * 0.12)],
-		[Vector3(s * 0.13, -s * 0.09, s * 0.05), Vector3(s * 0.05, s * 0.12, s * 0.05)],
-		[Vector3(s * 0.13, -s * 0.09, -s * 0.05), Vector3(s * 0.05, s * 0.12, s * 0.05)],
-		[Vector3(-s * 0.13, -s * 0.09, s * 0.05), Vector3(s * 0.05, s * 0.12, s * 0.05)],
-		[Vector3(-s * 0.13, -s * 0.09, -s * 0.05), Vector3(s * 0.05, s * 0.12, s * 0.05)],
-	]
-	for p in parts:
-		var b := BoxMesh.new()
-		b.size = p[1]
-		st.append_from(b, 0, Transform3D(Basis(), p[0]))
-	return st.commit()
 
 
 func _mat(c: Color) -> StandardMaterial3D:
@@ -414,6 +393,57 @@ func _res_icon(r: int) -> Texture2D:
 	return t
 
 
+## 야생동물 그림: art/tiles/animal/ 의 종류이름.svg (같은 이름의 PNG 가 있으면 그것). 256px, 오른쪽을 보는 옆모습,
+## 바닥 점 (128,244). 만드는 스크립트는 art/tools/gen_animals.py. 그림이 없으면 색 네모로 대신한다.
+## 종류마다 칸 너비에 대한 그림 크기 (큰 짐승은 크게)
+const ANIMAL_SIZE := {"deer": 0.78, "bison": 0.9, "boar": 0.68, "wolf": 0.72, "bear": 0.88, "tiger": 0.82}
+var _animal_tex := {}
+
+
+func _animal_icon(kind: String) -> Texture2D:
+	if _animal_tex.has(kind):
+		return _animal_tex[kind]
+	var path: String = ""
+	for e in TileArt.scan("animal"):
+		if e[0] == kind:
+			path = e[1]
+	var img: Image = TileArt.Atlas.load_image(path, 256) if path != "" else null
+	if img == null:
+		img = Image.create(4, 4, false, Image.FORMAT_RGBA8)
+		img.fill(Color("8fbf4a") if GameRules.KINDS[kind]["side"] == GameRules.Side.PREY else Color("d2452f"))
+	img.generate_mipmaps()
+	var t := ImageTexture.create_from_image(img)
+	_animal_tex[kind] = t
+	return t
+
+
+func _animal_sprite(u: GameRules.Unit) -> Sprite3D:
+	var sp := Sprite3D.new()
+	sp.name = "body"
+	sp.texture = _animal_icon(u.kind)
+	sp.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	sp.pixel_size = hs.spacing * float(ANIMAL_SIZE.get(u.kind, 0.75)) / 256.0
+	sp.offset = Vector2(0, 128 - 12)   # 그림의 바닥 점이 땅에 닿게
+	sp.alpha_cut = SpriteBase3D.ALPHA_CUT_DISCARD
+	sp.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	sp.shaded = false
+	sp.position = Vector3(0, hs.spacing * 0.01, 0)
+	sp.visibility_range_end = 1.2
+	# 처음에는 반반 좌우를 섞어 세운다. 움직이면 가는 쪽을 본다.
+	sp.flip_h = u.id % 2 == 1
+	return sp
+
+
+## 동물 그림이 화면에서 a 에서 b 쪽을 보게 한다 (그림은 오른쪽을 본다).
+func _face(node: Node3D, a: Vector3, b: Vector3) -> void:
+	var sp := node.get_node_or_null("body") as Sprite3D
+	if sp == null or cam == null:
+		return
+	var dx: float = cam.unproject_position(marks.to_global(b)).x - cam.unproject_position(marks.to_global(a)).x
+	if absf(dx) > 0.5:
+		sp.flip_h = dx < 0.0
+
+
 ## 체력 막대 그림: 칸 하나가 체력 1. 남은 체력은 초록, 잃은 체력은 빨강, 위에서부터 잃는다.
 func _hp_texture(hp: int, full: int) -> ImageTexture:
 	var key: String = "%d/%d" % [hp, full]
@@ -457,13 +487,16 @@ func _sync_marks(full: bool = false, keep: Dictionary = {}) -> void:
 		var node: Node3D = _unit_nodes.get(u.id)
 		if node == null:
 			node = Node3D.new()
-			var mi := MeshInstance3D.new()
-			mi.mesh = _token_mesh if u.side() == GameRules.Side.PLAYER else _animal_mesh
-			mi.material_override = _mat(_unit_color(u))
-			mi.position = Vector3(0, hs.spacing * 0.12, 0)
-			mi.visibility_range_end = 1.2
-			mi.name = "body"
-			node.add_child(mi)
+			if u.side() == GameRules.Side.PLAYER:
+				var mi := MeshInstance3D.new()
+				mi.mesh = _token_mesh
+				mi.material_override = _mat(_unit_color(u))
+				mi.position = Vector3(0, hs.spacing * 0.12, 0)
+				mi.visibility_range_end = 1.2
+				mi.name = "body"
+				node.add_child(mi)
+			else:
+				node.add_child(_animal_sprite(u))
 			if u.side() == GameRules.Side.PLAYER:
 				var head := MeshInstance3D.new()
 				var sp := SphereMesh.new()
@@ -477,8 +510,9 @@ func _sync_marks(full: bool = false, keep: Dictionary = {}) -> void:
 			if u.side() != GameRules.Side.PLAYER:
 				var col: Color = Color("d9d0b8") if u.side() == GameRules.Side.PREY else Color("e3a493")
 				var lbl := _label("", col, 16, 0.32)
-				lbl.offset = Vector2(0, 16)   # 체력 막대 위로
-				lbl.position = Vector3(0, hs.spacing * 0.4, 0)
+				# 그림 머리 위에
+				lbl.offset = Vector2(0, 10)
+				lbl.position = Vector3(0, hs.spacing * float(ANIMAL_SIZE.get(u.kind, 0.75)) * 0.94, 0)
 				lbl.name = "label"
 				node.add_child(lbl)
 			var bar := Sprite3D.new()
@@ -494,6 +528,13 @@ func _sync_marks(full: bool = false, keep: Dictionary = {}) -> void:
 			# 문명3 처럼 유닛 왼쪽에 세로 체력 막대 (화면 기준으로 왼쪽에 붙도록 픽셀 오프셋)
 			bar.offset = Vector2(-11, 2) if u.side() == GameRules.Side.PLAYER else Vector2(-17, 2)
 			bar.visibility_range_end = 0.6 if u.side() == GameRules.Side.PLAYER else 0.32
+			if u.side() != GameRules.Side.PLAYER:
+				# 동물 그림은 확대에 따라 크기가 바뀌므로 막대도 세상 크기로 두고 그림 왼쪽 가장자리에 붙인다
+				var sz: float = float(ANIMAL_SIZE.get(u.kind, 0.75))
+				bar.fixed_size = false
+				bar.pixel_size = hs.spacing * 0.011
+				bar.position = Vector3(0, hs.spacing * sz * 0.36, 0)
+				bar.offset = Vector2(-sz * 32.0, 0)
 			bar.set_meta("on", true)
 			node.add_child(bar)
 			_labels.append(bar)
@@ -507,6 +548,10 @@ func _sync_marks(full: bool = false, keep: Dictionary = {}) -> void:
 		if k > 0:
 			var ang: float = k * 2.1
 			tf.origin += (tf.basis.x * cos(ang) + tf.basis.z * sin(ang)) * hs.spacing * 0.3
+		if u.side() != GameRules.Side.PLAYER and node.get_meta("tile", -1) != u.tile:
+			if node.get_meta("tile", -1) >= 0:
+				_face(node, node.position, tf.origin)
+			node.set_meta("tile", u.tile)
 		node.transform = tf
 		if u.side() != GameRules.Side.PLAYER:
 			(node.get_node("label") as Label3D).text = _unit_text(u)
@@ -1166,6 +1211,9 @@ func _play_fights() -> void:
 		# 공격자는 방어자 쪽 칸 경계까지 나와서 싸운다
 		var home: Vector3 = an.position
 		var front: Vector3 = home.lerp(dn.position, 0.45)
+		# 싸우는 동물은 서로 마주 본다
+		_face(an, an.position, dn.position)
+		_face(dn, dn.position, an.position)
 		var t0 := create_tween()
 		t0.tween_property(an, "position", front, 0.18)
 		await t0.finished
