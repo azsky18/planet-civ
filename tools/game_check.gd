@@ -36,6 +36,13 @@ func _init() -> void:
 	check(gr.player_units().size() == 2, "시작 부족민 2명")
 	check(gr.population() == 2, "시작 인구 2")
 	check(gr.is_land(gr.start_tile), "시작 칸이 땅")
+	var pu: Array = gr.player_units()
+	check(pu[0].tile != pu[1].tile, "시작 부족민 둘은 서로 다른 칸")
+	var crowd := 0
+	for u in gr.units:
+		if u.side() != GameRules.Side.PLAYER and (gr.within(pu[0].tile, 2).has(u.tile) or gr.within(pu[1].tile, 2).has(u.tile)):
+			crowd += 1
+	check(crowd == 0, "시작 부족민 2칸 이내에 동물 없음")
 	for k in ["deer", "bison", "boar", "wolf", "bear", "tiger"]:
 		check(kinds.get(k, 0) > 0, "동물 배치: " + k)
 	for r in range(1, GameRules.Res.size()):

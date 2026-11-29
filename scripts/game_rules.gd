@@ -198,10 +198,11 @@ func setup(world: WorldGen, seed_v: int) -> void:
 	res_wait.resize(gen.n)
 	_place_resources()
 	_pick_start()
+	# 부족민을 먼저 세워야 동물이 그 칸과 곁에 생기지 않는다
+	for t in _start_tiles(START_UNITS):
+		spawn("tribe", t).carry = START_CARRY
 	_place_animals()
 	_ensure_start_food()
-	for _k in START_UNITS:
-		spawn("tribe", start_tile).carry = START_CARRY
 	note("부족민 %d명이 새 땅에 닿았습니다. 모두 턴마다 식량 1을 먹습니다. 한 명이 야영지를 세우고, 다른 한 명은 식량을 모아 오세요." % START_UNITS)
 
 
@@ -514,6 +515,31 @@ func _pick_start() -> void:
 	start_tile = best
 
 
+## 시작 부족민이 설 칸들: 시작 칸과 그 곁의 서로 다른 평지 칸 (한 칸에 한 명씩)
+func _start_tiles(count: int) -> Array:
+	var out: Array = [start_tile]
+	var ring: Dictionary = within(start_tile, 2)
+	for want in [1, 2]:
+		for j in ring:
+			if out.size() >= count:
+				return out
+			if ring[j] == want and not out.has(j) and is_land(j) and gen.relief[j] != 2 \
+					and gen.veg[j] != L.Veg.ICE:
+				out.append(j)
+	while out.size() < count:
+		out.append(start_tile)
+	return out
+
+
+## 칸 i 가 플레이어 부족민에게서 depth 칸 이내인가
+func _near_players(i: int, depth: int) -> bool:
+	var area: Dictionary = within(i, depth)
+	for u in units:
+		if u.side() == Side.PLAYER and area.has(u.tile):
+			return true
+	return false
+
+
 func _place_animals() -> void:
 	animal_target = maxi(_land_count() / LAND_PER_ANIMAL, 20)
 	var tries: int = 0
@@ -533,7 +559,8 @@ func _place_animals() -> void:
 	for j in ring:
 		if prey >= 2:
 			break
-		if ring[j] >= 2 and is_land(j) and unit_at(j) == null and gen.relief[j] != 2:
+		if ring[j] >= 3 and is_land(j) and unit_at(j) == null and gen.relief[j] != 2 \
+				and camp_at(j) == null and not _near_players(j, 2):
 			var kind: String = "deer"
 			if habitat_ok("bison", j):
 				kind = "bison"
@@ -595,6 +622,9 @@ func _try_spawn_animal(initial: bool) -> bool:
 	var i: int = rng.randi() % gen.n
 	var kind: String = _pick_animal_kind()
 	if not habitat_ok(kind, i) or unit_at(i) != null or camp_at(i) != null:
+		return false
+	# 처음 배치에서도 부족민 칸과 바로 곁(2칸 이내)은 비운다
+	if initial and _near_players(i, 2):
 		return false
 	if not initial:
 		var c: Vector3 = hs.centers[i]
