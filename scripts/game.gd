@@ -1141,7 +1141,7 @@ func _fill_food() -> void:
 	# 비축분
 	var rrow := HBoxContainer.new()
 	rrow.add_theme_constant_override("separation", 6)
-	rrow.add_child(_rich("[color=#c8c0ad]성장에 쓰지 않고 남길 비축: [b]%d턴치[/b] (지금 %d). 넘는 식량은 정착지 순서대로 성장에 씁니다.[/color]" % [rules.reserve_turns, rules.reserve_amount()], 440))
+	rrow.add_child(_rich("[color=#c8c0ad]넉넉 기준: [b]%d턴치[/b] 소비 (지금 %d). 먹고 남은 창고가 기준의 절반 아래면 인구가 늘지 않고, 기준이면 증가율 ×0.5, 1.5배면 ×1, 2배 이상이면 ×1.5.  지금 배수 [b]×%.2f[/b][/color]" % [rules.reserve_turns, rules.reserve_amount(), rules.plenty_mult(plan["left"])], 440))
 	rrow.add_child(_small_button("−", _food_reserve.bind(-1), rules.reserve_turns > 0))
 	rrow.add_child(_small_button("+", _food_reserve.bind(1), rules.reserve_turns < GameRules.RESERVE_MAX))
 	food_list.add_child(rrow)
@@ -1350,7 +1350,7 @@ func _sync_banners() -> void:
 		if b == null:
 			b = _make_banner(c)
 			_banners[c.tile] = b
-		var need: int = GameRules.growth_need(c.pop)
+		var rate: float = rules.camp_growth_preview(c)
 		var pl := b.find_child("pop", true, false) as Label
 		pl.text = str(c.pop)
 		# 불만 인구가 있으면 인구 칸을 붉게
@@ -1359,14 +1359,14 @@ func _sync_banners() -> void:
 			psb.bg_color = Color("b8402f") if GameRules.camp_unrest(c.pop) > 0 else Color("2f5fb8")
 		(b.find_child("name", true, false) as Label).text = c.name
 		var g: String
-		if c.last_grow <= 0:
+		if rate <= 0.0:
 			g = "정체"
 		else:
-			g = "%d턴" % int(ceil(float(maxi(need - c.food, 0)) / float(c.last_grow)))
+			g = "%d턴" % int(ceil((1.0 - c.growth) / rate))
 		(b.find_child("grow", true, false) as Label).text = g
 		var bar := b.find_child("food", true, false) as ProgressBar
-		bar.max_value = need
-		bar.value = c.food
+		bar.max_value = 100
+		bar.value = c.growth * 100.0
 		b.reset_size()
 	for t in _banners.keys():
 		if rules.camp_at(t) == null:
@@ -1481,11 +1481,11 @@ func _refresh_selection() -> void:
 		var c: GameRules.Camp = sel_camp
 		sel_title.text = c.name
 		var net: int = rules.camp_net(c)
-		var need: int = GameRules.growth_need(c.pop)
+		var rate: float = rules.camp_growth_preview(c)
 		var t2: Array = []
 		var unrest: int = GameRules.camp_unrest(c.pop)
-		t2.append("[b]인구[/b] %d (일함 %d/%d%s)   [b]성장[/b] %d/%d (지난 턴 +%d)" % [c.pop, GameRules.camp_workers(c.pop), GameRules.CAMP_MAX_POP,
-				(", [color=#e07a5f]불만 %d[/color]" % unrest) if unrest > 0 else "", c.food, need, c.last_grow])
+		t2.append("[b]인구[/b] %d (일함 %d/%d%s)   [b]자연 증가[/b] %d%% (턴당 +%.1f%%, %s)" % [c.pop, GameRules.camp_workers(c.pop), GameRules.CAMP_MAX_POP,
+				(", [color=#e07a5f]불만 %d[/color]" % unrest) if unrest > 0 else "", int(c.growth * 100.0), rate * 100.0, GameRules.POLICY_NAMES[c.policy]])
 		t2.append("[color=#9a917e]배분 순서 정착지 %d번째[/color]" % (rules.camps.find(c) + 1))
 		var inc: Dictionary = rules.camp_income(c)
 		var parts: Array = ["농지 %d곳 +%d" % [inc["farms"], inc["farm"]]]
@@ -1498,11 +1498,14 @@ func _refresh_selection() -> void:
 			t2.append("[color=#e07a5f]불만 인구가 %d%% 이상이라 골드·연구가 절반입니다. 내보내기 U 로 새 야영지나 농지에 쓰세요.[/color]" % int(GameRules.UNREST_RATIO * 100))
 		elif unrest > 0:
 			t2.append("[color=#d9a066]불만 인구 %d명은 일하지 않고 먹기만 합니다. 내보내기 U 로 쓰세요.[/color]" % unrest)
-		if c.last_grow > 0:
-			t2.append("[color=#9fd38a]지금 속도면 %d턴 뒤 인구 +1[/color]" % int(ceil(float(maxi(need - c.food, 0)) / float(c.last_grow))))
+		if rate > 0.0:
+			t2.append("[color=#9fd38a]지금 속도면 %d턴 뒤 인구 +1[/color]" % int(ceil((1.0 - c.growth) / rate)))
+		elif c.policy == GameRules.Policy.RESTRAIN:
+			t2.append("[color=#9a917e]성장 억제 중: 인구가 늘지 않습니다[/color]")
 		else:
-			t2.append("[color=#9a917e]국가 창고에 비축분을 넘는 식량이 있어야 자랍니다 (식량 V)[/color]")
+			t2.append("[color=#9a917e]국가 창고가 넉넉해야 자랍니다 (먹고 남은 식량이 넉넉 기준의 절반을 넘어야 함, 식량 V)[/color]")
 		sel_body.text = "\n".join(t2)
+		sel_buttons.add_child(_button("성장 " + GameRules.POLICY_NAMES[c.policy], _act_policy, true, "성장 정책 바꾸기: 장려(증가율 ×1.5) → 보통 → 억제(늘지 않음)"))
 		var why_r: String = rules.release_block_reason(c)
 		var rel_txt: String = "내보내기 U" if c.pop > 1 else "모두 떠나기 U"
 		sel_buttons.add_child(_button("범위 − [", func(): _act_range(-1), c.radius > GameRules.CAMP_RANGE_MIN, "범위 줄이기"))
@@ -1674,6 +1677,14 @@ func _act_farm() -> void:
 	sel_farm = f
 	sel_camp = null
 	_say("농지를 세웠습니다.")
+	_after_action()
+
+
+func _act_policy() -> void:
+	if sel_camp == null:
+		return
+	rules.set_camp_policy(sel_camp, (sel_camp.policy + 1) % GameRules.Policy.size())
+	_say("%s 성장 정책: %s" % [sel_camp.name, GameRules.POLICY_NAMES[sel_camp.policy]])
 	_after_action()
 
 

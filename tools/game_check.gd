@@ -60,7 +60,7 @@ func _init() -> void:
 	gr.animal_target = gr.count_animals()
 	# 국가 식량 창고: 모든 인구가 턴마다 1. 땅은 산출이 없다.
 	check(b.carry == GameRules.START_CARRY, "처음 부족민은 휴대 식량 %d" % GameRules.START_CARRY)
-	check(gr.food_store == GameRules.START_CARRY and camp.food == 0, "야영지를 세운 부족민의 식량은 국가 창고로")
+	check(gr.food_store == GameRules.START_CARRY, "야영지를 세운 부족민의 식량은 국가 창고로")
 	check(gr.camp_net(camp) == -1, "인구 1 야영지, 농지 없음: 턴당 −1")
 	check(gr.in_supply(b.tile), "야영지 칸은 보급권")
 	gr.reserve_turns = 10
@@ -148,18 +148,32 @@ func _init() -> void:
 		check(out != null and farm.pop == 0 and gr.farm_at(ft) == farm and out.carry == 3, "농지 일꾼 내보내기, 창고에서 휴대 식량 챙김")
 		check(gr.join_farm(out) and farm.pop == 1, "다시 일꾼으로")
 
-	# 성장: 비축분을 넘는 식량이 성장 칸으로
-	gr.reserve_turns = 0
-	gr.food_store = 100
-	camp.food = 0
-	gr.end_turn()
-	check(camp.pop == 2, "비축 0, 창고 넉넉: 성장 칸이 차서 인구 2")
+	# 자연 증가: 다 먹은 정착지에 인구 × 증가율이 쌓여 1이 되면 +1
 	gr.reserve_turns = 3
-	var res_amt: int = gr.reserve_amount()
-	gr.food_store = res_amt
-	camp.food = 0
+	var base: int = gr.reserve_amount()
+	check(absf(gr.plenty_mult(base) - 0.5) < 1e-6 and gr.plenty_mult(base / 2) == 0.0 and absf(gr.plenty_mult(base * 3) - 1.5) < 1e-6, "국고 여유 배수: 기준 0.5, 절반 이하 0, 많으면 1.5")
+	camp.growth = 0.0
+	gr.food_store = 0
 	gr.end_turn()
-	check(camp.food == 0 and camp.last_grow == 0, "창고가 비축분 이하면 성장에 쓰지 않음")
+	check(camp.growth == 0.0 and camp.pop == 1, "창고가 빠듯하면 자라지 않음")
+	gr.food_store = 1000
+	var turns_g: int = 0
+	while camp.pop == 1 and turns_g < 30:
+		turns_g += 1
+		gr.food_store = 1000
+		gr.end_turn()
+	print("넉넉한 창고에서 인구 1 → 2: %d턴" % turns_g)
+	check(camp.pop == 2 and turns_g <= 8, "창고가 넉넉하면 인구 1도 몇 턴 안에 자람")
+	gr.set_camp_policy(camp, GameRules.Policy.RESTRAIN)
+	var g0: float = camp.growth
+	gr.food_store = 1000
+	gr.end_turn()
+	check(camp.growth == g0 and camp.pop == 2, "억제: 자라지 않음")
+	gr.set_camp_policy(camp, GameRules.Policy.ENCOURAGE)
+	check(gr.camp_growth_rate(camp, 1.0) > GameRules.GROWTH_BASE * 2 * 1.4, "장려: 증가율 ×1.5")
+	gr.set_camp_policy(camp, GameRules.Policy.NORMAL)
+	check(absf(gr.camp_growth_rate(camp, 1.0) - GameRules.GROWTH_BASE * 2) < 1e-6, "보통: 인구 × 기본 증가율")
+	camp.growth = 0.0
 
 	# 배분 순서와 등급
 	var c2t: int = -1
@@ -208,13 +222,12 @@ func _init() -> void:
 	gr.reserve_turns = 10
 
 	# 제한을 넘는 성장과 불만 인구
-	check(GameRules.growth_need(3) > 10 + 5 * 2 and GameRules.growth_need(4) > GameRules.growth_need(3) + 5, "제한을 넘은 뒤 성장 기준이 가파르게 오름")
 	camp.pop = 3
-	camp.food = 0
-	gr.reserve_turns = 0
-	gr.food_store = 200
+	camp.growth = 0.99
+	gr.food_store = 1000
 	gr.end_turn()
 	check(camp.pop == 4 and GameRules.camp_unrest(camp.pop) == 1, "제한(3)을 넘어 인구 4, 불만 1")
+	check(absf(gr.camp_growth_rate(camp, 1.0) - 4 * GameRules.GROWTH_BASE * 0.75) < 1e-6, "불만 비율(1/4)만큼 증가율이 줄어듦")
 	check(GameRules.camp_yield(4, 1) == 3, "불만 1/4 (25%): 일하는 3명만 골드·연구")
 	check(GameRules.camp_yield(5, 1) == 1, "불만 2/5 (40%): 일하는 3명의 절반 (내림)")
 	var rel := gr.release_unit(camp)
@@ -225,7 +238,7 @@ func _init() -> void:
 		f2.pop = 0
 	gr.food_store = -gr.food_income() + 2   # 들어올 식량 포함 2: 5명 가운데 3명이 못 먹음
 	gr.end_turn()
-	check(camp.pop == 2, "못 먹은 사람 수만큼 인구 감소 (5 → 2, 불만 인구부터)")
+	check(camp.pop == 2 and camp.growth == 0.0, "못 먹은 사람 수만큼 인구 감소 (5 → 2, 불만 인구부터), 쌓인 증가는 0으로")
 	for f2 in gr.farms:
 		f2.pop = 1
 	camp.pop = 1
@@ -292,7 +305,6 @@ func _init() -> void:
 	if gr.units.has(bear):
 		gr.remove_unit(bear)
 	gr.remove_unit(sim)
-	camp.food = 10
 
 	# 사냥: 체력을 붙여 둔 부족민으로 사슴 공격
 	var hunter: GameRules.Unit = gr.spawn("tribe", camp.tile)

@@ -28,15 +28,21 @@ extends RefCounted
 ##   "유닛을 정착지보다 먼저"를 켜면 유닛 셋 모두 정착지 앞으로. 유닛 등급은 종류별 기본값, 필요하면 유닛마다 바꾼다.
 ##   창고가 모자라 못 먹은 정착지는 인구 -1, 유닛은 휴대 식량을 먹고 그것도 없으면 체력 -1.
 ## - v9.4 인구는 제한(CAMP_MAX_POP)을 넘어도 계속 는다. 넘친 인구는 불만 인구: 일하지 않고(골드·연구 없음) 먹기만 한다.
-##   불만 인구 비율이 UNREST_RATIO 이상이면 그 야영지의 골드·연구가 절반. 제한을 넘은 뒤에는 성장 기준이 더 가파르게 오른다.
+##   불만 인구 비율이 UNREST_RATIO 이상이면 그 야영지의 골드·연구가 절반.
 ##   창고가 모자라면 못 먹은 사람 수만큼 인구가 줄고 (불만 인구부터 사라지는 셈), 불만 인구는 부족민으로 내보내 새 야영지·농지에 쓸 수 있다.
-## - 성장: 먹고 남은 식량 가운데 비축분(reserve_turns 턴치 소비량)을 넘는 만큼이 정착지 순서대로 성장 칸에 들어간다.
+## - v9.5 자연 증가: 이번 턴에 다 먹은 정착지는 인구 × 증가율만큼 성장이 쌓이고 1이 되면 인구 +1.
+##   증가율 = GROWTH_BASE × 국고 여유 배수 × 정책(장려 1.5 / 보통 1 / 억제 0) × (1 - 불만 인구 비율).
+##   국고 여유 배수 = clamp(먹고 남은 창고 ÷ (넉넉 기준 reserve_turns 턴치 소비) - 0.5, 0, 1.5): 기준만큼 있으면 0.5, 1.5배면 1, 2배 이상이면 1.5.
+##   못 먹은 사람이 있으면 그 수만큼 인구가 줄고 성장은 0으로 돌아간다.
 
 const L := preload("res://scripts/tile_layers.gd")
 
 const CAMP_MAX_POP := 3          # 일할 수 있는 인구 (넘는 인구는 불만 인구)
 const UNREST_RATIO := 0.3         # 불만 인구 비율이 이 이상이면 골드·연구 절반
-const OVER_GROWTH_STEP := 10      # 제한을 넘은 뒤 인구 1명마다 성장 기준에 더하는 양
+const GROWTH_BASE := 0.1         # 인구 1명당 턴당 기본 증가율
+enum Policy { ENCOURAGE, NORMAL, RESTRAIN }
+const POLICY_NAMES := ["장려", "보통", "억제"]
+const POLICY_MULT := [1.5, 1.0, 0.0]
 const CARRY_MAX := 5             # 유닛 휴대 식량
 const SUPPLY_EXTRA := 2          # 보급권 = 야영지 범위 + 이 칸 수
 enum Grade { FIRST, NORMAL, LAST }
@@ -62,14 +68,6 @@ const TECHS := {
 	"pottery": {"name": "토기", "cost": 8, "req": [], "desc": "야영지마다 받는 식량 턴당 +1."},
 }
 const TECH_ORDER := ["agriculture", "pottery"]
-
-## 성장에 필요한 식량 (지금 인구 기준)
-static func growth_need(pop: int) -> int:
-	var need: int = 10 + 5 * (pop - 1)
-	if pop >= CAMP_MAX_POP:
-		need += OVER_GROWTH_STEP * (pop - CAMP_MAX_POP + 1)
-	return need
-
 
 ## 일하는 인구와 불만 인구
 static func camp_workers(pop: int) -> int:
@@ -148,10 +146,11 @@ class Camp:
 	var id: int
 	var tile: int
 	var pop: int = 1
-	var food: int = 0            # 성장 칸 (국가 창고에서 넘어온 식량, growth_need 만큼 차면 인구 +1)
+	var growth: float = 0.0      # 쌓인 자연 증가 (1 이 되면 인구 +1)
+	var policy: int = Policy.NORMAL
 	var name: String = ""
 	var radius: int = CAMP_RANGE_DEFAULT   # 이 야영지의 범위 (칸)
-	var last_grow: int = 0                 # 지난 턴 성장 칸에 들어간 식량 (화면 표시용)
+	var last_grow: float = 0.0             # 지난 턴 쌓인 증가 (화면 표시용)
 
 
 class Farm:
@@ -220,8 +219,8 @@ func to_save() -> Dictionary:
 				"acted": u.acted, "path": u.path.duplicate(), "grade": u.grade})
 	var cs: Array = []
 	for c in camps:
-		cs.append({"id": c.id, "tile": c.tile, "pop": c.pop, "food": c.food, "name": c.name, "radius": c.radius,
-				"last_grow": c.last_grow})
+		cs.append({"id": c.id, "tile": c.tile, "pop": c.pop, "growth": c.growth, "policy": c.policy, "name": c.name,
+				"radius": c.radius, "last_grow": c.last_grow})
 	var fs: Array = []
 	for f in farms:
 		fs.append({"id": f.id, "tile": f.tile, "pop": f.pop})
@@ -282,10 +281,11 @@ func load_save(world: WorldGen, d: Dictionary) -> String:
 		c.id = int(e["id"])
 		c.tile = int(e["tile"])
 		c.pop = int(e["pop"])
-		c.food = int(e["food"])
+		c.growth = float(e.get("growth", 0.0))
+		c.policy = int(e.get("policy", Policy.NORMAL))
 		c.name = e["name"]
 		c.radius = int(e.get("radius", CAMP_RANGE_DEFAULT))
-		c.last_grow = int(e.get("last_grow", 0))
+		c.last_grow = float(e.get("last_grow", 0.0))
 		camps.append(c)
 		camp_tiles[c.tile] = c
 	farms.clear()
@@ -704,7 +704,6 @@ func found_camp(u: Unit) -> Camp:
 	_next_id += 1
 	c.tile = u.tile
 	c.pop = 1
-	c.food = 0
 	food_store += u.carry
 	c.name = _camp_names[camps.size() % _camp_names.size()] + " 야영지"
 	camps.append(c)
@@ -751,7 +750,6 @@ func release_unit(c: Camp) -> Unit:
 	c.pop -= 1
 	var u: Unit = spawn("tribe", c.tile)
 	if c.pop <= 0:
-		food_store += c.food
 		_remove_camp(c)
 	u.carry = mini(food_store, CARRY_MAX)
 	food_store -= u.carry
@@ -902,12 +900,41 @@ func food_plan() -> Dictionary:
 	return {"queue": q, "left": store, "income": food_income(), "eat": eat}
 
 
-## 비축분: 이만큼은 성장에 쓰지 않고 창고에 남긴다
+## 넉넉 기준: 먹고 남은 창고가 이만큼이면 증가율 배수 0.5
 func reserve_amount() -> int:
 	var eat: int = 0
 	for e in food_queue():
 		eat += e["need"]
 	return reserve_turns * eat
+
+
+## 국고 여유 배수 (left = 먹고 남은 창고)
+func plenty_mult(left: int) -> float:
+	var base: int = reserve_amount()
+	if base <= 0:
+		return 1.5
+	return clampf(float(left) / float(base) - 0.5, 0.0, 1.5)
+
+
+## 정착지의 턴당 자연 증가 (인구 × 기본 증가율 × 국고 여유 × 정책 × (1 - 불만 비율))
+func camp_growth_rate(c: Camp, plenty: float) -> float:
+	if c.pop <= 0:
+		return 0.0
+	var calm: float = 1.0 - float(camp_unrest(c.pop)) / float(c.pop)
+	return float(c.pop) * GROWTH_BASE * plenty * POLICY_MULT[c.policy] * calm
+
+
+## 이번 턴 끝에 예상되는 정착지 증가 (화면 표시용)
+func camp_growth_preview(c: Camp) -> float:
+	var plan: Dictionary = food_plan()
+	for e in plan["queue"]:
+		if e.has("camp") and e["camp"] == c and e["got"] < e["need"]:
+			return 0.0
+	return camp_growth_rate(c, plenty_mult(plan["left"]))
+
+
+func set_camp_policy(c: Camp, p: int) -> void:
+	c.policy = clampi(p, 0, Policy.size() - 1)
 
 
 # ---------------------------------------------------------------- 농지
@@ -1422,6 +1449,7 @@ func _camps_grow() -> void:
 	var plan: Dictionary = food_plan()
 	food_store = plan["left"]
 	var fed := {}
+	var starved := {}
 	for e in plan["queue"]:
 		var short: int = e["need"] - e["got"]
 		if e.has("unit"):
@@ -1436,9 +1464,9 @@ func _camps_grow() -> void:
 		elif short > 0:
 			# 못 먹은 사람 수만큼 줄어든다 (넘친 불만 인구부터 사라지는 셈)
 			var c: Camp = e["camp"]
+			starved[c] = true
 			c.pop -= mini(short, c.pop)
 			if c.pop <= 0:
-				food_store += c.food
 				_remove_camp(c)
 				note("%s에 먹을 것이 없어 마지막 사람마저 쓰러졌습니다. 야영지가 사라졌습니다." % c.name)
 			else:
@@ -1458,18 +1486,17 @@ func _camps_grow() -> void:
 			if take > 0:
 				u.carry += take
 				food_store -= take
-	# 비축분을 넘는 식량을 정착지 순서대로 성장 칸에
-	var spare: int = maxi(food_store - reserve_amount(), 0)
+	# 자연 증가: 이번 턴에 다 먹은 정착지만, 국고 여유에 따라
+	var plenty: float = plenty_mult(food_store)
 	for c in camps:
-		c.last_grow = 0
-		var give: int = mini(spare, growth_need(c.pop) - c.food)
-		if give > 0:
-			c.food += give
-			c.last_grow = give
-			food_store -= give
-			spare -= give
-		if c.food >= growth_need(c.pop):
-			c.food = 0
+		if starved.has(c):
+			c.growth = 0.0
+			c.last_grow = 0.0
+			continue
+		c.last_grow = camp_growth_rate(c, plenty)
+		c.growth += c.last_grow
+		while c.growth >= 1.0:
+			c.growth -= 1.0
 			c.pop += 1
 			if c.pop > CAMP_MAX_POP:
 				note("%s의 인구가 늘었지만 일자리가 없어 불만 인구가 %d명이 되었습니다 (인구 %d)." % [c.name, camp_unrest(c.pop), c.pop])
