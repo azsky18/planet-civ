@@ -354,20 +354,26 @@ func move_cost(i: int) -> int:
 	return 1
 
 
-## 지형 방어 보정: 구릉 +50%, 산지 +100%, 숲·밀림·습지 +25%.
-## 강은 칸이 아니라 변에 흐르므로 강변 칸 자체에는 보정이 없고, 강을 건너 공격받을 때만 RIVER_CROSS_DEFENSE 를 더한다.
+## 지형 방어 보정: 숲·밀림·습지 +25%.
+## 고도는 칸 종류가 아니라 실제 높이(m)로 들어 있으므로 구릉·산지라는 이유만으로 보정하지 않는다.
+## 대신 낮은 곳에서 높은 곳을 칠 때 UPHILL_PER_M 만큼 (300m 마다 +25%, 최대 +75%) 방어에 더한다.
+## 강은 칸이 아니라 변에 흐르므로 강을 건너 공격받을 때만 RIVER_CROSS_DEFENSE 를 더한다.
 const RIVER_CROSS_DEFENSE := 0.5
+const UPHILL_PER_M := 0.25 / 300.0
+const UPHILL_MAX := 0.75
 
 func terrain_defense(i: int) -> float:
 	var m: float = 1.0
-	if gen.relief[i] == 1:
-		m += 0.5
-	elif gen.relief[i] == 2:
-		m += 1.0
 	var v: int = gen.veg[i]
 	if v == L.Veg.FOREST or v == L.Veg.WETLAND:
 		m += 0.25
 	return m
+
+
+## from 칸에서 to 칸을 칠 때 오르막 방어 보정 (내리막·같은 높이는 0)
+func uphill_defense(to: int, from: int) -> float:
+	var dh: float = maxf(gen.height_m(to), 0.0) - maxf(gen.height_m(from), 0.0)
+	return clampf(dh * UPHILL_PER_M, 0.0, UPHILL_MAX)
 
 
 ## 이웃한 두 칸 a, b 사이의 변에 강이 흐르는가
@@ -1269,11 +1275,13 @@ func follow_path(u: Unit) -> void:
 
 # ---------------------------------------------------------------- 전투 (문명3 방식)
 
-## from_tile: 공격해 오는 칸 (-1 이면 모름). 그 칸과 방어 칸 사이에 강이 있으면 도하 공격이라 방어 +50%.
+## from_tile: 공격해 오는 칸 (-1 이면 모름). 오르막 공격이면 고도 차만큼, 강을 건너면 +50% 를 방어에 더한다.
 func defense_of(u: Unit, from_tile: int = -1) -> float:
 	var m: float = terrain_defense(u.tile)
-	if from_tile >= 0 and river_between(u.tile, from_tile):
-		m += RIVER_CROSS_DEFENSE
+	if from_tile >= 0:
+		m += uphill_defense(u.tile, from_tile)
+		if river_between(u.tile, from_tile):
+			m += RIVER_CROSS_DEFENSE
 	var d: float = float(u.info()["d"]) * m
 	if u.side() == Side.PLAYER and camp_at(u.tile) != null:
 		d *= 1.25

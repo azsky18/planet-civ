@@ -387,8 +387,35 @@ func _init() -> void:
 		check(gr.river_between(rb, ra), "강 변은 양쪽 칸에서 같게 보임")
 		var dv: GameRules.Unit = gr.spawn("deer", ra)
 		var rbase: float = float(dv.info()["d"]) * gr.terrain_defense(ra)
-		check(is_equal_approx(gr.defense_of(dv, rc), rbase), "강을 건너지 않은 공격: 강 보정 없음")
-		check(is_equal_approx(gr.defense_of(dv, rb), float(dv.info()["d"]) * (gr.terrain_defense(ra) + 0.5)), "도하 공격: 방어 +50%")
+		var dd: float = float(dv.info()["d"])
+		check(is_equal_approx(gr.defense_of(dv, rc), dd * (gr.terrain_defense(ra) + gr.uphill_defense(ra, rc))), "강을 건너지 않은 공격: 강 보정 없음")
+		check(is_equal_approx(gr.defense_of(dv, rb), dd * (gr.terrain_defense(ra) + gr.uphill_defense(ra, rb) + 0.5)), "도하 공격: 방어 +50%")
+		check(is_equal_approx(rbase, dd * gr.terrain_defense(ra)), "강변 칸 자체에는 보정 없음")
 		gr.remove_unit(dv)
+	# 고도: 구릉·산지 자체 보정 없음, 오르막 공격만 300m 마다 +25% (최대 +75%), 내리막 0
+	var hi: int = -1
+	var lo: int = -1
+	for i in g.n:
+		if not gr.is_land(i):
+			continue
+		for j in gr.neighbors(i):
+			if gr.is_land(j) and g.height_m(i) - g.height_m(j) > 600.0:
+				hi = i
+				lo = j
+				break
+		if hi >= 0:
+			break
+	check(hi >= 0, "고도 차 600m 넘는 이웃 칸 찾음")
+	if hi >= 0:
+		var dh: float = g.height_m(hi) - g.height_m(lo)
+		check(is_equal_approx(gr.uphill_defense(hi, lo), minf(dh / 300.0 * 0.25, 0.75)), "오르막 공격: 300m마다 방어 +25%% (차 %d m → +%d%%)" % [int(dh), int(round(gr.uphill_defense(hi, lo) * 100.0))])
+		check(gr.uphill_defense(lo, hi) == 0.0, "내리막 공격: 고도 보정 없음")
+	var mt: int = -1
+	for i in g.n:
+		if gr.is_land(i) and g.relief[i] == 2 and g.veg[i] != GameRules.L.Veg.FOREST and g.veg[i] != GameRules.L.Veg.WETLAND:
+			mt = i
+			break
+	if mt >= 0:
+		check(gr.terrain_defense(mt) == 1.0, "산지 칸 자체에는 방어 보정 없음")
 	print("FAILS: %d" % fails)
 	quit(1 if fails > 0 else 0)
