@@ -31,7 +31,9 @@ func _init() -> void:
 	var camp0 = a.found_camp(first)
 	check(camp0 != null, "야영지 세움")
 	# v9.1 상태도 저장되는지: 농지, 연구, 골드, 야영지 범위
-	camp0.food = 30
+	a.food_store = 30
+	a.units_first = true
+	a.reserve_turns = 7
 	camp0.radius = 3
 	a.techs.append("agriculture")
 	a.set_research("pottery")
@@ -64,7 +66,7 @@ func _init() -> void:
 	check(b.units.size() == a.units.size() and b.camps.size() == a.camps.size(), "유닛 %d, 야영지 %d" % [b.units.size(), b.camps.size()])
 	check(b.farms.size() == 1 and b.farm_at(a.farms[0].tile) != null, "농지 복원")
 	check(b.gold == a.gold and b.science == a.science and b.researching == a.researching and b.techs == a.techs and b.has_tech("agriculture"), "골드 %d, 연구 %d, 연구 중 기술, 아는 기술" % [b.gold, b.science])
-	check(b.camps[0].radius == 3, "야영지 범위 복원")
+	check(b.camps[0].radius == 3 and b.food_store == a.food_store and b.units_first and b.reserve_turns == 7, "야영지 범위, 국가 식량 창고, 배분 설정 복원")
 	check(b.camp_at(a.camps[0].tile) != null, "야영지 칸 찾기")
 	check(b.gen.structure[a.camps[0].tile] == a.gen.structure[a.camps[0].tile], "야영지 시설 레이어")
 	var occ_ok := true

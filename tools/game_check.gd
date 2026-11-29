@@ -58,16 +58,39 @@ func _init() -> void:
 		if u.side() == GameRules.Side.PREDATOR:
 			gr.remove_unit(u)
 	gr.animal_target = gr.count_animals()
-	# 식량 소비: 모든 인구가 턴마다 1. 땅은 산출이 없다.
-	check(b.carry == GameRules.START_CARRY, "처음 부족민은 식량 %d을 들고 옴" % GameRules.START_CARRY)
-	check(camp.food == GameRules.START_CARRY, "야영지를 세운 부족민의 식량이 창고로")
-	check(gr.camp_net(camp) == -1, "인구 1 야영지, 농지 없음: 턴당 식량 -1 (땅 산출·모닥불 없음)")
-	var f0: int = camp.food
+	# 국가 식량 창고: 모든 인구가 턴마다 1. 땅은 산출이 없다.
+	check(b.carry == GameRules.START_CARRY, "처음 부족민은 휴대 식량 %d" % GameRules.START_CARRY)
+	check(gr.food_store == GameRules.START_CARRY and camp.food == 0, "야영지를 세운 부족민의 식량은 국가 창고로")
+	check(gr.camp_net(camp) == -1, "인구 1 야영지, 농지 없음: 턴당 −1")
+	check(gr.in_supply(b.tile), "야영지 칸은 보급권")
+	gr.reserve_turns = 10
+	var s0: int = gr.food_store
 	var c0: int = b.carry
 	gr.end_turn()
-	check(camp.food == f0 - 1, "야영지 인구가 창고에서 1을 먹음")
-	check(b.carry == c0 - 1, "부족민은 들고 있는 식량에서 1을 먹음")
+	check(gr.food_store == s0 - 2 and b.carry == c0, "보급권 안: 야영지 인구와 부족민 모두 창고에서 먹음 (휴대 식량은 그대로)")
 	check(gr.gold == 1 and gr.science == 1, "야영지 인구 1: 골드 +1, 연구 +1")
+	b.carry = 1
+	gr.food_store = 10
+	gr.end_turn()
+	check(b.carry == GameRules.CARRY_MAX and gr.food_store == 10 - 2 - 4, "보급권 안 유닛은 턴 끝에 휴대 식량을 가득 채움")
+	# 보급권 밖은 휴대 식량만
+	var far_t: int = -1
+	var big: Dictionary = gr.within(camp.tile, camp.radius + GameRules.SUPPLY_EXTRA + 2)
+	for j in big:
+		if big[j] == camp.radius + GameRules.SUPPLY_EXTRA + 1 and gr.is_land(j) and gr.unit_at(j) == null:
+			far_t = j
+			break
+	check(far_t >= 0 and not gr.in_supply(far_t), "보급권 밖 칸 (범위 %d + %d)" % [camp.radius, GameRules.SUPPLY_EXTRA])
+	var home_t: int = b.tile
+	gr._move_to(b, far_t)
+	gr.food_store = 10
+	gr.end_turn()
+	check(b.carry == GameRules.CARRY_MAX - 1 and gr.food_store == 9, "보급권 밖: 휴대 식량에서 1, 창고는 야영지만")
+	b.carry = 0
+	gr.end_turn()
+	check(b.hp == 2, "보급권 밖에서 휴대 식량이 없으면 체력 −1")
+	b.hp = 3
+	gr._move_to(b, home_t)
 
 	# 연구: 농업 → 농지
 	check(gr.farm_block_reason(b) != "", "농업 전에는 농지 불가")
@@ -75,8 +98,7 @@ func _init() -> void:
 	var guard: int = 0
 	while not gr.has_tech("agriculture") and guard < 40:
 		guard += 1
-		camp.food = 5
-		b.carry = 5
+		gr.food_store = 20
 		gr.end_turn()
 	check(gr.has_tech("agriculture"), "농업을 깨침 (%d턴)" % guard)
 	check(gr.researching == "pottery", "다음 연구는 토기로 저절로")
@@ -90,18 +112,17 @@ func _init() -> void:
 		gr._move_to(b, ft)
 		b.carry = 2
 		var popb: int = gr.population()
-		camp.food = 4
+		gr.food_store = 4
 		var farm: GameRules.Farm = gr.build_farm(b)
 		check(farm != null and farm.pop == 1 and gr.farm_at(ft) == farm, "농지 세움, 일꾼 1")
 		check(gr.population() == popb, "농지를 세워도 총 인구 그대로 (일꾼도 인구)")
-		check(camp.food == 6, "일꾼이 들고 있던 식량이 야영지로")
+		check(gr.food_store == 6, "일꾼이 들고 있던 식량이 국가 창고로")
 		check(g.structure[ft] == TileLayers.Struct.FARM, "경작지 시설 레이어")
 		check(gr.owner_camp(ft) == camp, "농지가 가장 가까운 야영지에 딸림")
-		check(gr.camp_net(camp) == 0, "농지 +2, 인구 1과 일꾼 1이 먹어 -2: 턴당 0")
+		check(gr.camp_net(camp) == 0 and gr.food_income() == 2, "농지 +2, 인구 1과 일꾼 1이 먹어 −2")
 		var spare := gr.spawn("tribe", ft)
 		check(gr.farm_join_block_reason(spare) != "", "농지 일꾼은 최대 1")
 		gr.remove_unit(spare)
-		# 범위: 범위 밖으로 밀어내면 소속이 없어진다
 		gr.set_camp_radius(camp, 1)
 		check(gr.owner_camp(ft) == camp, "범위 1에도 이웃 농지는 딸림")
 		var far2: int = -1
@@ -118,39 +139,73 @@ func _init() -> void:
 			gr.remove_unit(probe)
 		while not gr.has_tech("pottery") and guard < 80:
 			guard += 1
-			camp.food = 5
+			gr.food_store = 20
 			gr.end_turn()
 		check(gr.has_tech("pottery"), "토기를 깨침")
 		check(gr.camp_net(camp) == 1, "토기: 야영지 식량 +1 → 턴당 +1")
+		gr.food_store = 3
 		var out := gr.release_farm(farm)
-		check(out != null and farm.pop == 0 and gr.farm_at(ft) == farm, "농지 일꾼 내보내기, 농지는 남음")
-		check(gr.camp_net(camp) == 0, "빈 농지는 식량을 내지 않음 (토기 +1, 인구 -1)")
+		check(out != null and farm.pop == 0 and gr.farm_at(ft) == farm and out.carry == 3, "농지 일꾼 내보내기, 창고에서 휴대 식량 챙김")
 		check(gr.join_farm(out) and farm.pop == 1, "다시 일꾼으로")
 
-	# 성장: 창고가 기준만큼 차면 인구 +1
-	camp.food = GameRules.growth_need(camp.pop)
-	gr.end_turn()
-	check(camp.pop == 2, "창고가 차서 인구 2")
-	gr.end_turn()
-	check(gr.gold > 0 and gr.science_per_turn() == 2, "인구 2: 연구 +2")
-
-	# 굶주림: 들고 있는 것도 창고도 없으면 체력이 준다
-	var hungry := gr.spawn("tribe", camp.tile)
-	var hungry_tile: int = -1
-	for j in gr.within(camp.tile, 5):
-		if gr.is_land(j) and gr.unit_at(j) == null and gr.within(camp.tile, 5)[j] >= 4:
-			hungry_tile = j
-			break
-	gr._move_to(hungry, hungry_tile)
+	# 성장: 비축분을 넘는 식량이 성장 칸으로
+	gr.reserve_turns = 0
+	gr.food_store = 100
 	camp.food = 0
-	for fm in gr.farms:
-		fm.pop = 0   # 농지 일꾼을 잠깐 빼서 야영지 식량이 모자라게
 	gr.end_turn()
-	for fm in gr.farms:
-		fm.pop = 1
-	check(hungry.hp == 2, "먹을 것이 없는 부족민은 체력 -1")
-	check(camp.pop == 1, "창고가 바닥난 야영지는 인구 -1")
-	gr.remove_unit(hungry)
+	check(camp.pop == 2, "비축 0, 창고 넉넉: 성장 칸이 차서 인구 2")
+	gr.reserve_turns = 3
+	var res_amt: int = gr.reserve_amount()
+	gr.food_store = res_amt
+	camp.food = 0
+	gr.end_turn()
+	check(camp.food == 0 and camp.last_grow == 0, "창고가 비축분 이하면 성장에 쓰지 않음")
+
+	# 배분 순서와 등급
+	var c2t: int = -1
+	for j in gr.within(camp.tile, 5):
+		if gr.is_land(j) and gr.unit_at(j) == null and gr.farm_at(j) == null and gr.within(j, 2).keys().all(func(t): return gr.camp_at(t) == null):
+			c2t = j
+			break
+	var u2 := gr.spawn("tribe", c2t)
+	var camp2: GameRules.Camp = gr.found_camp(u2)
+	check(camp2 != null and gr.camps[1] == camp2, "두 번째 야영지는 배분 순서 2번")
+	var eater := gr.spawn("tribe", camp.tile)
+	eater.carry = 0
+	var q: Array = gr.food_queue()
+	check(q[0].has("camp") and q[0]["camp"] == camp and q[1]["camp"] == camp2 and q[2].has("unit"), "기본: 정착지(설립 순) → 보통 유닛")
+	gr.units_first = true
+	check(gr.food_queue()[0].has("unit"), "유닛을 정착지보다 먼저")
+	gr.units_first = false
+	gr.set_unit_grade(eater, GameRules.Grade.FIRST)
+	check(gr.food_queue()[0].has("unit"), "우선 등급 유닛은 정착지보다 먼저")
+	gr.set_unit_grade(eater, -1)
+	check(gr.move_camp_order(camp2, -1) and gr.camps[0] == camp2, "정착지 순서 바꾸기")
+	gr.move_camp_order(camp2, 1)
+	# 창고가 모자라면 뒤 순서가 굶는다: 야영지 1(인구2+일꾼1=3), 야영지 2(1), 유닛 1
+	gr.food_store = 0
+	for f2 in gr.farms:
+		f2.pop = 0
+	var plan: Dictionary = gr.food_plan()
+	print("배분 계획: 들어옴 %d, 먹음 %d" % [plan["income"], plan["eat"]])
+	var inc: int = plan["income"]
+	gr.food_store = 2 - inc
+	plan = gr.food_plan()
+	check(plan["queue"][0]["got"] == plan["queue"][0]["need"] and plan["queue"][1]["got"] < plan["queue"][1]["need"], "창고 2: 앞 야영지는 먹고 뒤 야영지는 모자람")
+	var pop1: int = camp.pop
+	var pop2: int = camp2.pop
+	gr.end_turn()
+	check(camp.pop == pop1 and (camp2.pop == pop2 - 1 or not gr.camps.has(camp2)), "모자란 야영지만 인구 −1")
+	check(eater.hp == 2 or not gr.units.has(eater), "뒤 순서 유닛은 굶어 체력 −1")
+	for f2 in gr.farms:
+		f2.pop = 1
+	if gr.units.has(eater):
+		gr.remove_unit(eater)
+	if gr.camps.has(camp2):
+		gr._remove_camp(camp2)
+	camp.pop = 1
+	gr.food_store = 50
+	gr.reserve_turns = 10
 
 	# 후퇴: 이동력이 높은 부족민(2)은 들소(1)를 공격하다 체력 1이 되면 물러난다
 	var deaths: int = 0
@@ -254,7 +309,7 @@ func _init() -> void:
 		var out = gr.release_unit(c2)
 		check(out != null and gr.camp_at(far) == null and not gr.camps.has(c2), "인구 1 야영지에서 내보내면 야영지가 사라짐")
 		check(gr.population() == before, "야영지가 사라져도 총 인구 그대로")
-		check(out.carry == 4, "창고 식량을 들고 나옴")
+		check(out.carry == GameRules.CARRY_MAX, "국가 창고에서 휴대 식량을 채워 나옴")
 
 	# 턴 여러 번 돌려도 오류 없이 동물 수 유지
 	for _t in 30:

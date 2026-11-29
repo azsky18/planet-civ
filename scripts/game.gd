@@ -30,6 +30,8 @@ var turn_lbl := Label.new()
 var pop_lbl := Label.new()
 var econ_lbl := Label.new()
 var research_panel: PanelContainer
+var food_panel: PanelContainer
+var food_list := VBoxContainer.new()
 var research_list := VBoxContainer.new()
 var log_lbl := Label.new()
 var sel_title := Label.new()
@@ -148,6 +150,8 @@ func _scripted(s: String) -> void:
 			_refresh_hud()
 		"research":
 			_toggle_research()
+		"foodpanel":
+			_toggle_food()
 		"farm":
 			# 야영지 곁 빈 칸으로 한 칸 옮겨 농지를 세운다
 			if sel_unit != null and not rules.camps.is_empty():
@@ -789,6 +793,7 @@ func _setup_ui() -> void:
 	econ_lbl.add_theme_color_override("font_color", Color("e6cf8a"))
 	econ_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	tr.add_child(econ_lbl)
+	tr.add_child(_button("식량 (V)", _toggle_food, true, "국가 식량 창고와 배분 순서"))
 	tr.add_child(_button("연구 (T)", _toggle_research, true, "기술 고르기"))
 	var fill := Control.new()
 	fill.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -937,7 +942,7 @@ func _setup_ui() -> void:
 	hv.add_child(grid)
 	for pair in [["왼쪽 클릭", "부족민·야영지·칸 고르기 (야영지 배너를 눌러도 됨)"], ["오른쪽 클릭", "이동, 곁의 동물 공격"],
 			["B", "야영지 세우기"], ["F", "농지 세우기 (농업 필요)"], ["G", "채집"], ["J", "야영지에 합류 / 농지 일꾼"],
-				["U", "부족민 내보내기"], ["[ / ]", "고른 야영지 범위 줄이기 / 넓히기"], ["T", "연구"],
+				["U", "부족민 내보내기"], ["[ / ]", "고른 야영지 범위 줄이기 / 넓히기"], ["T", "연구"], ["V", "식량 창고·배분 순서"],
 			["N / Tab", "다음 부족민"], ["Space", "이번 턴 쉬기 (체력 1칸 회복)"], ["Enter", "턴 종료"],
 			["드래그 / 휠", "회전 / 확대·축소"], ["Q / E", "시점 돌리기"], ["C", "고른 곳으로 시점 이동"],
 			["F5 / F9", "빠른 저장 / 빠른 불러오기"], ["F1", "이 창 여닫기"], ["Esc", "처음 화면"]]:
@@ -977,6 +982,30 @@ func _setup_ui() -> void:
 	var close_b := _button("닫기 (Esc)", _toggle_save_panel)
 	close_b.size_flags_horizontal = Control.SIZE_SHRINK_END
 	sv.add_child(close_b)
+
+	# 식량 판: 국가 창고, 배분 순서, 등급, 이번 턴 미리보기
+	food_panel = PanelContainer.new()
+	food_panel.add_theme_stylebox_override("panel", _panel_style(0.95))
+	food_panel.set_anchors_preset(Control.PRESET_CENTER)
+	food_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	food_panel.grow_vertical = Control.GROW_DIRECTION_BOTH
+	food_panel.visible = false
+	root.add_child(food_panel)
+	var fv := VBoxContainer.new()
+	fv.add_theme_constant_override("separation", 8)
+	food_panel.add_child(fv)
+	var ftl := Label.new()
+	ftl.text = "식량 · 국가 창고"
+	ftl.add_theme_font_override("font", font_title)
+	ftl.add_theme_font_size_override("font_size", 20)
+	ftl.add_theme_color_override("font_color", UI_GOLD)
+	fv.add_child(ftl)
+	fv.add_child(HSeparator.new())
+	food_list.add_theme_constant_override("separation", 6)
+	fv.add_child(food_list)
+	var fclose := _button("닫기 (Esc)", _toggle_food)
+	fclose.size_flags_horizontal = Control.SIZE_SHRINK_END
+	fv.add_child(fclose)
 
 	# 연구 판: 기술마다 비용, 효과, 연구 단추
 	research_panel = PanelContainer.new()
@@ -1033,9 +1062,163 @@ func _toggle_help() -> void:
 	help_panel.visible = not help_panel.visible
 
 
+func _toggle_food() -> void:
+	food_panel.visible = not food_panel.visible
+	if food_panel.visible:
+		research_panel.visible = false
+		_fill_food()
+
+
+func _hungry_count(plan: Dictionary) -> int:
+	var n: int = 0
+	for e in plan["queue"]:
+		var short: int = e["need"] - e["got"]
+		if short > 0 and not (e.has("unit") and e["unit"].carry >= GameRules.FOOD_PER_POP):
+			n += short
+	var area: Dictionary = rules.supply_area()
+	for u in rules.player_units():
+		if not area.has(u.tile) and u.carry < GameRules.FOOD_PER_POP:
+			n += 1
+	return n
+
+
+func _rich(text: String, w: float) -> RichTextLabel:
+	var l := RichTextLabel.new()
+	l.bbcode_enabled = true
+	l.fit_content = true
+	l.scroll_active = false
+	l.custom_minimum_size = Vector2(w, 0)
+	l.add_theme_font_override("bold_font", _font_bold)
+	l.add_theme_font_size_override("normal_font_size", 13)
+	l.add_theme_font_size_override("bold_font_size", 13)
+	l.text = text
+	return l
+
+
+func _small_button(text: String, cb: Callable, enabled: bool = true, tip: String = "") -> Button:
+	var b := _button(text, cb, enabled, tip)
+	b.custom_minimum_size = Vector2(30, 0)
+	b.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	return b
+
+
+func _food_changed() -> void:
+	_fill_food()
+	_refresh_hud()
+
+
+func _food_reserve(d: int) -> void:
+	rules.reserve_turns = clampi(rules.reserve_turns + d, 0, GameRules.RESERVE_MAX)
+	_food_changed()
+
+
+func _food_units_first() -> void:
+	rules.units_first = not rules.units_first
+	_food_changed()
+
+
+func _food_kind_grade(g: int) -> void:
+	rules.kind_grade["tribe"] = g
+	_food_changed()
+
+
+func _food_move(c: GameRules.Camp, d: int) -> void:
+	rules.move_camp_order(c, d)
+	_food_changed()
+
+
+func _fill_food() -> void:
+	for c in food_list.get_children():
+		c.queue_free()
+	var plan: Dictionary = rules.food_plan()
+	food_list.add_child(_rich("[b]창고[/b] %d   [b]이번 턴[/b] 들어옴 +%d, 먹음 −%d → 남음 %d" % [rules.food_store, plan["income"], plan["eat"], plan["left"]], 520))
+	# 비축분
+	var rrow := HBoxContainer.new()
+	rrow.add_theme_constant_override("separation", 6)
+	rrow.add_child(_rich("[color=#c8c0ad]성장에 쓰지 않고 남길 비축: [b]%d턴치[/b] (지금 %d). 넘는 식량은 정착지 순서대로 성장에 씁니다.[/color]" % [rules.reserve_turns, rules.reserve_amount()], 440))
+	rrow.add_child(_small_button("−", _food_reserve.bind(-1), rules.reserve_turns > 0))
+	rrow.add_child(_small_button("+", _food_reserve.bind(1), rules.reserve_turns < GameRules.RESERVE_MAX))
+	food_list.add_child(rrow)
+	# 규칙 스위치
+	var srow := HBoxContainer.new()
+	srow.add_theme_constant_override("separation", 6)
+	srow.add_child(_rich("[b]배분 순서[/b]  [color=#9a917e]우선 유닛 → 정착지 → 보통 → 후순위 (보급권 안 유닛만)[/color]", 380))
+	srow.add_child(_button("유닛을 정착지보다 먼저: %s" % ("켜짐" if rules.units_first else "꺼짐"), _food_units_first))
+	food_list.add_child(srow)
+	var krow := HBoxContainer.new()
+	krow.add_theme_constant_override("separation", 6)
+	krow.add_child(_rich("부족민 기본 등급", 140))
+	for g in GameRules.Grade.size():
+		var cur: bool = int(rules.kind_grade.get("tribe", GameRules.Grade.NORMAL)) == g
+		krow.add_child(_button(("● " if cur else "") + GameRules.GRADE_NAMES[g], _food_kind_grade.bind(g), not cur))
+	food_list.add_child(krow)
+	food_list.add_child(HSeparator.new())
+	# 배분 목록: 정착지는 한 줄씩 (순서 바꾸기), 유닛은 등급별로 한 줄
+	var groups := {}
+	var rank: int = 0
+	for e in plan["queue"]:
+		var short: int = e["need"] - e["got"]
+		if e.has("camp"):
+			rank += 1
+			var c: GameRules.Camp = e["camp"]
+			var row := HBoxContainer.new()
+			row.add_theme_constant_override("separation", 6)
+			var col: String = "#e07a5f" if short > 0 else "#9fd38a"
+			row.add_child(_rich("%d. [b]%s[/b]  인구 %d%s   [color=%s]%d/%d[/color]%s" % [rank, e["camp"].name, c.pop,
+					(" + 농지 일꾼 %d" % (e["need"] - c.pop)) if e["need"] > c.pop else "", col, e["got"], e["need"],
+					("  [color=#e07a5f]모자람 → 인구 −1[/color]" if short > 0 else "")], 420))
+			var idx: int = rules.camps.find(c)
+			row.add_child(_small_button("▲", _food_move.bind(c, -1), idx > 0, "앞으로"))
+			row.add_child(_small_button("▼", _food_move.bind(c, 1), idx < rules.camps.size() - 1, "뒤로"))
+			food_list.add_child(row)
+		else:
+			var g: int = GameRules.Grade.NORMAL
+			var who: String = "유닛"
+			if e.has("unit"):
+				g = rules.unit_grade(e["unit"])
+			else:
+				who = "소속 없는 농지 일꾼"
+			var key: String = "%d:%s" % [g, who]
+			if not groups.has(key):
+				rank += 1
+				groups[key] = {"rank": rank, "g": g, "who": who, "n": 0, "need": 0, "got": 0, "carry_ok": 0}
+				var lbl := _rich("", 520)
+				groups[key]["label"] = lbl
+				food_list.add_child(lbl)
+			var gr: Dictionary = groups[key]
+			gr["n"] += 1
+			gr["need"] += e["need"]
+			gr["got"] += e["got"]
+			if short > 0 and e.has("unit") and e["unit"].carry >= GameRules.FOOD_PER_POP:
+				gr["carry_ok"] += 1
+	for key in groups:
+		var gr: Dictionary = groups[key]
+		var short2: int = gr["need"] - gr["got"]
+		var col2: String = "#e07a5f" if short2 > gr["carry_ok"] else ("#d9b46a" if short2 > 0 else "#9fd38a")
+		var tail: String = ""
+		if short2 > 0:
+			tail = "  [color=%s]모자람 %d" % [col2, short2]
+			if gr["carry_ok"] > 0:
+				tail += " (휴대 식량으로 %d명 버팀)" % gr["carry_ok"]
+			tail += "[/color]"
+		(gr["label"] as RichTextLabel).text = "%d. %s %s %d명   [color=%s]%d/%d[/color]%s" % [gr["rank"], GameRules.GRADE_NAMES[gr["g"]], gr["who"], gr["n"], col2, gr["got"], gr["need"], tail]
+	var area: Dictionary = rules.supply_area()
+	var out_n: int = 0
+	var out_starve: int = 0
+	for u in rules.player_units():
+		if not area.has(u.tile):
+			out_n += 1
+			if u.carry < GameRules.FOOD_PER_POP:
+				out_starve += 1
+	if out_n > 0:
+		food_list.add_child(_rich("[color=#9a917e]보급권 밖 유닛 %d명: 휴대 식량만 먹음[/color]%s" % [out_n, ("  [color=#e07a5f]휴대 식량이 없어 굶을 유닛 %d명[/color]" % out_starve) if out_starve > 0 else ""], 520))
+	food_list.add_child(_rich("[color=#9a917e]보급권 = 야영지 범위 + %d칸. 보급권 안 유닛은 창고에서 먹고 턴 끝에 휴대 식량을 %d까지 채웁니다. 유닛마다 등급은 유닛 정보 창에서 바꿉니다.[/color]" % [GameRules.SUPPLY_EXTRA, GameRules.CARRY_MAX], 520))
+
+
 func _toggle_research() -> void:
 	research_panel.visible = not research_panel.visible
 	if research_panel.visible:
+		food_panel.visible = false
 		_fill_research()
 
 
@@ -1162,16 +1345,15 @@ func _sync_banners() -> void:
 			b = _make_banner(c)
 			_banners[c.tile] = b
 		var need: int = GameRules.growth_need(c.pop)
-		var net: int = rules.camp_net(c)
 		(b.find_child("pop", true, false) as Label).text = str(c.pop)
 		(b.find_child("name", true, false) as Label).text = c.name
 		var g: String
 		if c.pop >= GameRules.CAMP_MAX_POP:
 			g = "가득"
-		elif net <= 0:
+		elif c.last_grow <= 0:
 			g = "정체"
 		else:
-			g = "%d턴" % int(ceil(float(maxi(need - c.food, 0)) / float(net)))
+			g = "%d턴" % int(ceil(float(maxi(need - c.food, 0)) / float(c.last_grow)))
 		(b.find_child("grow", true, false) as Label).text = g
 		var bar := b.find_child("food", true, false) as ProgressBar
 		bar.max_value = need
@@ -1224,7 +1406,12 @@ func _refresh_hud() -> void:
 		rs = "%s %d/%d" % [td["name"], mini(rules.science, td["cost"]), td["cost"]]
 	elif rules.science > 0:
 		rs = "모은 연구 %d" % rules.science
-	econ_lbl.text = "골드 %d (%+d)   연구 %s (%+d)" % [rules.gold, rules.gold_per_turn(), rs, rules.science_per_turn()]
+	var plan: Dictionary = rules.food_plan()
+	var hungry: int = _hungry_count(plan)
+	econ_lbl.text = "식량 %d (+%d −%d)%s   골드 %d (%+d)   연구 %s (%+d)" % [rules.food_store, plan["income"], plan["eat"],
+			("  굶을 사람 %d" % hungry) if hungry > 0 else "", rules.gold, rules.gold_per_turn(), rs, rules.science_per_turn()]
+	if food_panel != null and food_panel.visible:
+		_fill_food()
 	if research_panel != null and research_panel.visible:
 		_fill_research()
 	var lines: Array = []
@@ -1258,13 +1445,13 @@ func _refresh_selection() -> void:
 			t.append("[color=#9fd38a]채집 가능: %s, 식량 %d[/color]" % [GameRules.RES_NAMES[rules.res_kind[gt]], rules.res_amt[gt]])
 		if not u.path.is_empty():
 			t.append("[color=#9a917e]목적지까지 %d칸[/color]" % u.path.size())
-		if u.carry >= GameRules.FOOD_PER_POP:
-			t.append("[color=#9a917e]턴마다 들고 있는 식량 %d을 먹음[/color]" % GameRules.FOOD_PER_POP)
+		var gname: String = GameRules.GRADE_NAMES[rules.unit_grade(u)] + (" (종류 기본)" if u.grade < 0 else "")
+		if rules.in_supply(u.tile):
+			t.append("[color=#9fd38a]보급권 안[/color] [color=#9a917e]국가 창고에서 먹고 휴대 식량을 채움 · 배분 %s[/color]" % gname)
+		elif u.carry >= GameRules.FOOD_PER_POP:
+			t.append("[color=#d9b46a]보급권 밖[/color] [color=#9a917e]휴대 식량으로 %d턴 버팀 · 배분 %s[/color]" % [u.carry / GameRules.FOOD_PER_POP, gname])
 		else:
-			var any_food := false
-			for cc in rules.camps:
-				any_food = any_food or cc.food > 0
-			t.append("[color=#9a917e]가까운 야영지 창고에서 식량 1을 꺼내 먹음[/color]" if any_food else "[color=#e07a5f]먹을 것이 없음: 턴이 끝나면 굶어 체력 -1[/color]")
+			t.append("[color=#e07a5f]보급권 밖, 휴대 식량 없음: 턴이 끝나면 굶어 체력 −1[/color]")
 		sel_body.text = "\n".join(t)
 		var why_c: String = rules.camp_block_reason(u)
 		sel_buttons.add_child(_button("야영지 B", _act_camp, why_c == "", why_c if why_c != "" else "야영지 세우기"))
@@ -1280,29 +1467,27 @@ func _refresh_selection() -> void:
 			var why_jf: String = rules.farm_join_block_reason(u)
 			sel_buttons.add_child(_button("일꾼 J", _act_join, why_jf == "", why_jf if why_jf != "" else "농지 일꾼이 됨"))
 		sel_buttons.add_child(_button("쉬기 Space", _act_rest, u.mp > 0, "이번 턴 쉬기 (다음 턴 체력 1칸 회복)"))
+		sel_buttons.add_child(_button("배분 " + GameRules.GRADE_NAMES[rules.unit_grade(u)], _act_grade, true, "이 유닛의 식량 배분 등급 바꾸기 (종류 기본 → 우선 → 보통 → 후순위)"))
 	elif sel_camp != null:
 		var c: GameRules.Camp = sel_camp
 		sel_title.text = c.name
 		var net: int = rules.camp_net(c)
 		var need: int = GameRules.growth_need(c.pop)
 		var t2: Array = []
-		t2.append("[b]인구[/b] %d/%d   [b]식량[/b] %d/%d   [b]턴당[/b] %+d" % [c.pop, GameRules.CAMP_MAX_POP, c.food, need, net])
+		t2.append("[b]인구[/b] %d/%d   [b]성장[/b] %d/%d (지난 턴 +%d)   [b]배분 순서[/b] 정착지 %d번째" % [c.pop, GameRules.CAMP_MAX_POP, c.food, need, c.last_grow, rules.camps.find(c) + 1])
 		var inc: Dictionary = rules.camp_income(c)
 		var parts: Array = ["농지 %d곳 +%d" % [inc["farms"], inc["farm"]]]
 		if inc["pottery"] > 0:
 			parts.append("토기 +%d" % inc["pottery"])
-		parts.append("먹는 양 -%d (인구 %d%s)" % [inc["eat"], c.pop, (", 농지 일꾼 %d" % inc["workers"]) if inc["workers"] > 0 else ""])
-		t2.append("[color=#9a917e]%s[/color]" % ", ".join(parts))
-		var outside: int = rules.store_eaters()
-		if outside > 0:
-			t2.append("[color=#9a917e]밖의 부족민 %d명도 식량이 없으면 가까운 창고에서 꺼내 먹음[/color]" % outside)
+		parts.append("먹는 양 −%d (인구 %d%s)" % [inc["eat"], c.pop, (", 농지 일꾼 %d" % inc["workers"]) if inc["workers"] > 0 else ""])
+		t2.append("[color=#9a917e]국가 창고에 %s → 턴당 %+d[/color]" % [", ".join(parts), net])
 		t2.append("[b]골드[/b] +%d   [b]연구[/b] +%d   [b]범위[/b] %d칸" % [GameRules.GOLD_PER_POP * c.pop, GameRules.SCIENCE_PER_POP * c.pop, c.radius])
-		if net < 0:
-			t2.append("[color=#e07a5f]식량이 줄고 있습니다. %d턴 뒤 바닥 (사냥·채집하거나 농지를 지으세요)[/color]" % int(ceil(float(c.food + 1) / float(-net))))
 		if c.pop >= GameRules.CAMP_MAX_POP:
 			t2.append("[color=#d9a066]인구가 가득 찼습니다. 부족민을 내보내세요.[/color]")
-		elif net > 0:
-			t2.append("[color=#9fd38a]%d턴 뒤 인구 +1[/color]" % int(ceil(float(maxi(need - c.food, 0)) / float(net))))
+		elif c.last_grow > 0:
+			t2.append("[color=#9fd38a]지금 속도면 %d턴 뒤 인구 +1[/color]" % int(ceil(float(maxi(need - c.food, 0)) / float(c.last_grow))))
+		else:
+			t2.append("[color=#9a917e]국가 창고에 비축분을 넘는 식량이 있어야 자랍니다 (식량 V)[/color]")
 		sel_body.text = "\n".join(t2)
 		var why_r: String = rules.release_block_reason(c)
 		var rel_txt: String = "내보내기 U" if c.pop > 1 else "모두 떠나기 U"
@@ -1476,6 +1661,18 @@ func _act_farm() -> void:
 	sel_camp = null
 	_say("농지를 세웠습니다.")
 	_after_action()
+
+
+func _act_grade() -> void:
+	if sel_unit == null:
+		return
+	# 종류 기본(-1) → 우선 → 보통 → 후순위 → 종류 기본
+	var g: int = sel_unit.grade + 1
+	if g > GameRules.Grade.LAST:
+		g = -1
+	rules.set_unit_grade(sel_unit, g)
+	_say("식량 배분 등급: %s" % (GameRules.GRADE_NAMES[rules.unit_grade(sel_unit)] + (" (종류 기본)" if g < 0 else "")))
+	_refresh_hud()
 
 
 func _act_range(d: int) -> void:
@@ -1683,6 +1880,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				_act_farm()
 			KEY_T:
 				_toggle_research()
+			KEY_V:
+				_toggle_food()
 			KEY_BRACKETLEFT, KEY_MINUS:
 				_act_range(-1)
 			KEY_BRACKETRIGHT, KEY_EQUAL:
@@ -1705,7 +1904,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_F9:
 				_load_from("quick")
 			KEY_ESCAPE:
-				if research_panel.visible:
+				if food_panel.visible:
+					food_panel.visible = false
+				elif research_panel.visible:
 					research_panel.visible = false
 				elif save_panel.visible:
 					save_panel.visible = false
@@ -1755,7 +1956,9 @@ func _update_info() -> void:
 	elif rules.is_land(i) and rules.camp_at(i) == null:
 		var ow: GameRules.Camp = rules.owner_camp(i)
 		if ow != null:
-			lines.append("[color=#9a917e]%s 범위[/color]" % ow.name)
+			lines.append("[color=#9a917e]%s 범위 · 보급권[/color]" % ow.name)
+		elif rules.in_supply(i):
+			lines.append("[color=#9a917e]보급권[/color]")
 	var ps: Array = rules.players_at(i)
 	if not ps.is_empty():
 		lines.append("부족민 %d명" % ps.size())
