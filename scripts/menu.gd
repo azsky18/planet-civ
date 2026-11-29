@@ -2,6 +2,13 @@ extends Control
 ## 임시 시작 화면: 게임 시작 / 맵 테스트 / 종료
 
 const BUILD_SCRIPT := preload("res://scripts/main.gd")
+const SaveStore := preload("res://scripts/save_store.gd")
+
+var _box: VBoxContainer
+var _load_box: VBoxContainer
+var _btn_style: StyleBoxFlat
+var _btn_hover: StyleBoxFlat
+var _font_body: Font
 
 
 func _ready() -> void:
@@ -10,10 +17,12 @@ func _ready() -> void:
 	if args.has("--game"):
 		_go.call_deferred("res://game.tscn")
 		return
-	if args.size() > 0 and not args.has("--menu"):
+	if args.size() > 0 and not args.has("--menu") and not args.has("--loadmenu"):
 		_go.call_deferred("res://map_test.tscn")
 		return
 	_build()
+	if args.has("--loadmenu"):
+		_show_load(true)
 	var shot: String = ""
 	for a in args:
 		if a.begins_with("--shot="):
@@ -58,6 +67,7 @@ void fragment() {
 	add_child(glow)
 
 	var box := VBoxContainer.new()
+	_box = box
 	box.set_anchors_preset(Control.PRESET_CENTER)
 	box.custom_minimum_size = Vector2(360, 0)
 	box.position = Vector2(-180, -210)
@@ -90,25 +100,29 @@ void fragment() {
 	var btn_h := btn.duplicate() as StyleBoxFlat
 	btn_h.bg_color = Color(0.13, 0.145, 0.165, 0.92)
 	btn_h.border_color = Color("c9a75a")
-	var items := [["게임 시작", "res://game.tscn"], ["맵 테스트", "res://map_test.tscn"], ["종료", ""]]
-	for it in items:
-		var b := Button.new()
-		b.text = it[0]
-		b.add_theme_font_override("font", font_body)
-		b.add_theme_font_size_override("font_size", 19)
-		b.add_theme_stylebox_override("normal", btn)
-		b.add_theme_stylebox_override("hover", btn_h)
-		b.add_theme_stylebox_override("pressed", btn_h)
-		b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
-		b.add_theme_color_override("font_color", Color("e4dccb"))
-		b.add_theme_color_override("font_hover_color", Color("fff6e0"))
-		b.focus_mode = Control.FOCUS_NONE
-		var path: String = it[1]
-		if path == "":
-			b.pressed.connect(func(): get_tree().quit())
-		else:
-			b.pressed.connect(func(): _go(path))
-		box.add_child(b)
+	_btn_style = btn
+	_btn_hover = btn_h
+	_font_body = font_body
+	var latest: String = SaveStore.latest()
+	if latest != "":
+		var cont := _menu_button("이어하기", func(): _load_slot(latest))
+		cont.tooltip_text = SaveStore.SLOT_NAMES[latest] + " · " + SaveStore.describe(SaveStore.header(latest))
+		box.add_child(cont)
+	box.add_child(_menu_button("새 게임", func(): _go("res://game.tscn")))
+	var lb := _menu_button("불러오기", func(): _show_load(true))
+	lb.disabled = latest == ""
+	box.add_child(lb)
+	box.add_child(_menu_button("맵 테스트", func(): _go("res://map_test.tscn")))
+	box.add_child(_menu_button("종료", func(): get_tree().quit()))
+
+	# 불러오기 목록 (처음에는 숨김)
+	_load_box = VBoxContainer.new()
+	_load_box.set_anchors_preset(Control.PRESET_CENTER)
+	_load_box.custom_minimum_size = Vector2(560, 0)
+	_load_box.position = Vector2(-280, -150)
+	_load_box.add_theme_constant_override("separation", 10)
+	_load_box.visible = false
+	add_child(_load_box)
 
 	var build := Label.new()
 	build.text = "빌드: " + BUILD_SCRIPT.BUILD
@@ -118,3 +132,55 @@ void fragment() {
 	build.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 	build.position = Vector2(16, -30)
 	add_child(build)
+
+
+func _menu_button(text: String, cb: Callable) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.add_theme_font_override("font", _font_body)
+	b.add_theme_font_size_override("font_size", 19)
+	b.add_theme_stylebox_override("normal", _btn_style)
+	b.add_theme_stylebox_override("hover", _btn_hover)
+	b.add_theme_stylebox_override("pressed", _btn_hover)
+	b.add_theme_stylebox_override("disabled", _btn_style)
+	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	b.add_theme_color_override("font_color", Color("e4dccb"))
+	b.add_theme_color_override("font_hover_color", Color("fff6e0"))
+	b.add_theme_color_override("font_disabled_color", Color("5d584f"))
+	b.focus_mode = Control.FOCUS_NONE
+	b.pressed.connect(cb)
+	return b
+
+
+func _load_slot(slot: String) -> void:
+	Engine.set_meta(SaveStore.PENDING_KEY, slot)
+	_go("res://game.tscn")
+
+
+func _show_load(on: bool) -> void:
+	_box.visible = not on
+	_load_box.visible = on
+	if not on:
+		return
+	for c in _load_box.get_children():
+		c.queue_free()
+	var t := Label.new()
+	t.text = "불러오기"
+	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	t.add_theme_font_override("font", load("res://fonts/NanumMyeongjo-ExtraBold.ttf"))
+	t.add_theme_font_size_override("font_size", 30)
+	t.add_theme_color_override("font_color", Color("c9a75a"))
+	_load_box.add_child(t)
+	for slot in SaveStore.SLOTS:
+		var h: Dictionary = SaveStore.header(slot)
+		var b := _menu_button("%s   ·   %s" % [SaveStore.SLOT_NAMES[slot], SaveStore.describe(h)], func(): _load_slot(slot))
+		b.add_theme_font_size_override("font_size", 16)
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		b.disabled = h.is_empty()
+		_load_box.add_child(b)
+	_load_box.add_child(_menu_button("돌아가기", func(): _show_load(false)))
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE and _load_box != null and _load_box.visible:
+		_show_load(false)

@@ -120,6 +120,94 @@ func setup(world: WorldGen, seed_v: int) -> void:
 	note("부족민 %d명이 새 땅에 닿았습니다. 한 명이 야영지를 세우고, 다른 한 명은 식량을 모아 오세요." % START_UNITS)
 
 
+# ---------------------------------------------------------------- 저장·불러오기
+
+## 세계 생성 뒤에 바뀌는 타일 레이어 (식생 천이, 시설). 나머지는 시드로 다시 만들면 똑같이 나온다.
+const GEN_LAYERS := ["veg", "veg_age", "structure", "structure_state", "idle_turns", "road", "irrigated"]
+
+
+## 지금 게임 상태 전체를 기본 자료형만으로 담는다 (save_store.gd 가 파일로 쓴다).
+func to_save() -> Dictionary:
+	var us: Array = []
+	for u in units:
+		us.append({"id": u.id, "kind": u.kind, "tile": u.tile, "hp": u.hp, "mp": u.mp, "carry": u.carry,
+				"acted": u.acted, "path": u.path.duplicate()})
+	var cs: Array = []
+	for c in camps:
+		cs.append({"id": c.id, "tile": c.tile, "pop": c.pop, "food": c.food, "name": c.name})
+	var layers := {}
+	for k in GEN_LAYERS:
+		layers[k] = gen.get(k).duplicate()
+	return {
+		"n": gen.n, "world_hash": _world_hash(), "turn": turn, "rng_seed": rng.seed, "rng_state": rng.state,
+		"res_kind": res_kind.duplicate(), "res_amt": res_amt.duplicate(), "res_wait": res_wait.duplicate(),
+		"units": us, "camps": cs, "events": events.duplicate(), "start_tile": start_tile,
+		"animal_target": animal_target, "next_id": _next_id, "game_over": game_over, "layers": layers,
+	}
+
+
+## 바뀌지 않는 1층(땅·물, 기복)으로 세계를 알아본다. 지도 생성 규칙이 바뀌면 옛 세이브를 거부하는 데 쓴다.
+func _world_hash() -> int:
+	return hash(gen.base) ^ (hash(gen.relief) << 1)
+
+
+## setup() 대신 부른다: 같은 시드로 만든 세계 위에 저장된 상태를 되살린다. 실패하면 까닭, 성공하면 "".
+func load_save(world: WorldGen, d: Dictionary) -> String:
+	gen = world
+	hs = world.hs
+	if int(d.get("n", -1)) != gen.n:
+		return "세계 크기가 맞지 않음"
+	if d.has("world_hash") and int(d["world_hash"]) != _world_hash():
+		return "세계 모양이 저장할 때와 다름 (지도 생성 규칙이 바뀌었을 수 있음)"
+	for k in ["res_kind", "res_amt", "res_wait"]:
+		if d[k].size() != gen.n:
+			return "자원 자료가 망가짐"
+	rng.seed = int(d["rng_seed"])
+	rng.state = int(d["rng_state"])
+	turn = int(d["turn"])
+	res_kind = d["res_kind"].duplicate()
+	res_amt = d["res_amt"].duplicate()
+	res_wait = d["res_wait"].duplicate()
+	units.clear()
+	occ.clear()
+	for e in d["units"]:
+		var u := Unit.new()
+		u.id = int(e["id"])
+		u.kind = e["kind"]
+		u.tile = int(e["tile"])
+		u.hp = int(e["hp"])
+		u.mp = int(e["mp"])
+		u.carry = int(e["carry"])
+		u.acted = bool(e["acted"])
+		u.path = e["path"].duplicate()
+		units.append(u)
+		_occ_add(u)
+	camps.clear()
+	camp_tiles.clear()
+	for e in d["camps"]:
+		var c := Camp.new()
+		c.id = int(e["id"])
+		c.tile = int(e["tile"])
+		c.pop = int(e["pop"])
+		c.food = int(e["food"])
+		c.name = e["name"]
+		camps.append(c)
+		camp_tiles[c.tile] = c
+	events = d["events"].duplicate()
+	fights.clear()
+	start_tile = int(d["start_tile"])
+	animal_target = int(d["animal_target"])
+	_next_id = int(d["next_id"])
+	game_over = bool(d["game_over"])
+	var layers: Dictionary = d.get("layers", {})
+	for k in GEN_LAYERS:
+		if layers.has(k) and layers[k].size() == gen.n:
+			gen.set(k, layers[k].duplicate())
+	for i in gen.n:
+		gen.refresh_biome(i)
+	return ""
+
+
 ## 받침에 맞는 조사를 붙인다. p 는 "이", "을", "은", "과", "으로" 중 하나.
 static func josa(word: String, p: String) -> String:
 	var has_final := false
