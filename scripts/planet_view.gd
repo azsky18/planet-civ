@@ -40,6 +40,9 @@ var art_enabled := true
 ## 꼭짓점 조합 바닥 (땅, 물, 물가를 한 장으로). 가까이서만 보인다.
 var surface_mi := MeshInstance3D.new()
 var _surface_mat := ShaderMaterial.new()
+var _terrain_mat := ShaderMaterial.new()
+var _n_center := PackedVector3Array()    # 칸 가운데의 지형 법선 (음영용)
+var _n_face := PackedVector3Array()      # 꼭짓점(면)의 지형 법선
 var _surface_sig := PackedInt32Array()   # 마지막으로 만든 바닥의 칸별 무늬 (바뀐 게 없으면 다시 만들지 않는다)
 var art_veg_mi := MeshInstance3D.new()
 var art_road_mi := MeshInstance3D.new()
@@ -48,11 +51,49 @@ var art_shadow_mi := MeshInstance3D.new()
 var art_sprite_mi := MeshInstance3D.new()
 var river_bank_mi := MeshInstance3D.new()
 
+## 음영 (산 그림자 지도처럼): 화면 왼쪽 위에서 비스듬히 비추는 빛을 가정하고, 지형의 실제 기울기를
+## HILL_GAIN 배로 키워 밝고 어둡게 한다. 평평한 곳은 1 (그대로). 카메라를 돌려도 늘 왼쪽 위에서 비춘다.
+## 태양 조명은 구 전체의 낮과 밤을 정하고, 이 음영은 비탈의 방향과 가파르기를 보여 준다.
+const HILL_GLSL := """
+uniform float hill_gain = 4.0;
+uniform float hill_strength = 1.0;
+float hillshade(vec3 n_view, vec3 up_view) {
+	vec3 up = normalize(up_view);
+	vec3 n = normalize(n_view);
+	vec3 t = n - up * dot(n, up);
+	vec3 n2 = normalize(up + t * hill_gain);
+	vec3 sl = vec3(-0.6, 0.8, 0.0);
+	vec3 lt = sl - up * dot(sl, up);
+	lt = length(lt) > 1e-4 ? normalize(lt) : vec3(0.0, 1.0, 0.0);
+	vec3 L = normalize(up * 0.7 + lt * 0.71);
+	float s = dot(n2, L) / max(dot(up, L), 0.2);
+	return mix(1.0, clamp(s, 0.35, 1.45), hill_strength);
+}
+"""
+
+## 멀리서 보는 지형 (칸 색 = 꼭짓점 색) 에 음영을 더한다.
+const TERRAIN_SHADER := """
+shader_type spatial;
+varying vec3 tn_v;
+varying vec3 up_v;
+#HILL#
+void vertex() {
+	tn_v = (MODELVIEW_MATRIX * vec4(NORMAL, 0.0)).xyz;
+	up_v = (MODELVIEW_MATRIX * vec4(normalize(VERTEX), 0.0)).xyz;
+}
+void fragment() {
+	ALBEDO = COLOR.rgb * hillshade(tn_v, up_v);
+	ROUGHNESS = 0.95;
+	SPECULAR = 0.1;
+}
+"""
+
 ## 꼭짓점 조합 바닥. 세 칸이 만나는 꼭짓점마다 삼각형 하나(그 세 칸의 가운데를 잇는)를 이루고,
 ## 세 칸의 무늬를 무게(COLOR.rgb, 칸 가운데에서 1)로 섞는다. 무게에 노이즈를 더해 경계를 구불구불하게 하고,
 ## 땅과 물이 만나는 곳에는 땅 쪽에 물가 무늬, 물 쪽에 물거품을 넣는다.
 ## CUSTOM0 = 세 칸의 무늬 층 (a, b, c), 조합 완성 그림이 있으면 w = 1. CUSTOM1 = 세 칸의 물가 무늬 층.
 ## UV = 조합 완성 그림 위의 좌표. 무늬는 위치로 세 방향에서 찍어 섞는다(삼면 투영).
+## NORMAL 은 구의 바깥 방향(빛·무늬 투영용), CUSTOM2.xyz 는 지형의 실제 법선(음영용).
 const SURFACE_SHADER := """
 shader_type spatial;
 uniform sampler2DArray tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
@@ -67,13 +108,17 @@ varying vec3 onrm;
 varying vec3 bw;
 varying vec4 lay;
 varying vec4 shl;
-
+varying vec3 tn_v;
+varying vec3 up_v;
+#HILL#
 void vertex() {
 	opos = VERTEX;
 	onrm = NORMAL;
 	bw = COLOR.rgb;
 	lay = CUSTOM0;
 	shl = CUSTOM1;
+	tn_v = (MODELVIEW_MATRIX * vec4(CUSTOM2.xyz, 0.0)).xyz;
+	up_v = (MODELVIEW_MATRIX * vec4(NORMAL, 0.0)).xyz;
 }
 
 vec3 tri3(float layer, vec3 p, vec3 tw) {
@@ -143,7 +188,7 @@ void fragment() {
 		vec4 o = texture(combo, UV);
 		col = mix(col, o.rgb, o.a);
 	}
-	ALBEDO = col;
+	ALBEDO = col * mix(hillshade(tn_v, up_v), 1.0, wet);
 	ROUGHNESS = mix(0.95, 0.35, wet);
 	SPECULAR = mix(0.1, 0.5, wet);
 }
@@ -223,13 +268,12 @@ func _ready() -> void:
 	if tile_art == null:
 		tile_art = TileArt.new()
 		tile_art.load_all()
-	var mat := StandardMaterial3D.new()
-	mat.vertex_color_use_as_albedo = true
-	mat.roughness = 0.95
-	mat.metallic_specular = 0.1
-	terrain_mi.material_override = mat
+	var tsh := Shader.new()
+	tsh.code = TERRAIN_SHADER.replace("#HILL#", HILL_GLSL)
+	_terrain_mat.shader = tsh
+	terrain_mi.material_override = _terrain_mat
 	var surf_sh := Shader.new()
-	surf_sh.code = SURFACE_SHADER
+	surf_sh.code = SURFACE_SHADER.replace("#HILL#", HILL_GLSL)
 	_surface_mat.shader = surf_sh
 	_surface_mat.set_shader_parameter("tex", tile_art.ground_tex)
 	_surface_mat.set_shader_parameter("water_start", float(tile_art.water_start))
@@ -376,6 +420,7 @@ func lake_level(i: int) -> float:
 
 func rebuild() -> void:
 	_pick_rmax = -1.0
+	_surface_sig = PackedInt32Array()   # 높이가 바뀌면 바닥도 다시 (법선·위치)
 	tile_radius.resize(hs.count)
 	for i in hs.count:
 		tile_radius[i] = radius_for(i)
@@ -427,6 +472,12 @@ func _build_terrain() -> void:
 			n_center[i] += tn
 			n_face[hs.corner_face[ka]] += tn
 			n_face[hs.corner_face[kb]] += tn
+	for i in hs.count:
+		n_center[i] = n_center[i].normalized()
+	for f in fc:
+		n_face[f] = n_face[f].normalized()
+	_n_center = n_center
+	_n_face = n_face
 
 	var pos := PackedVector3Array()
 	var nrm := PackedVector3Array()
@@ -1137,6 +1188,8 @@ func _build_surface() -> void:
 	c0.resize(nv * 4)
 	var c1 := PackedFloat32Array()
 	c1.resize(nv * 4)
+	var c2 := PackedFloat32Array()
+	c2.resize(nv * 4)
 	var idx := PackedInt32Array()
 	idx.resize(F * 18)
 	var C: TileArt.Atlas = tile_art.combos
@@ -1163,6 +1216,7 @@ func _build_surface() -> void:
 			var ti: int = t[q]
 			cp.append(_lifted(hs.centers[ti] * tile_radius[ti], [ti]))
 		var mp: Array = []
+		var mn: Array = []
 		for q in 3:
 			var ta: int = t[q]
 			var tb: int = t[(q + 1) % 3]
@@ -1178,6 +1232,7 @@ func _build_surface() -> void:
 					break
 			var other: Vector3 = _face_pos(g) if g >= 0 else _face_pos(f)
 			mp.append(_lifted((_face_pos(f) + other) * 0.5, [ta, tb]))
+			mn.append((_n_face[f] + _n_face[g if g >= 0 else f]).normalized())
 		var la: Array = [sig[t[0] * 2], sig[t[1] * 2], sig[t[2] * 2]]
 		var sa: Array = [sig[t[0] * 2 + 1], sig[t[1] * 2 + 1], sig[t[2] * 2 + 1]]
 		var ckey: String = ""
@@ -1190,6 +1245,7 @@ func _build_surface() -> void:
 		var base: int = f * 7
 		# 0: 꼭짓점, 1..3: 칸 가운데, 4..6: 변 가운데 (q 와 q+1 사이)
 		var pts: Array = [pf, cp[0], cp[1], cp[2], mp[0], mp[1], mp[2]]
+		var tns: Array = [_n_face[f], _n_center[t[0]], _n_center[t[1]], _n_center[t[2]], mn[0], mn[1], mn[2]]
 		var ws: Array = [Vector3(1, 1, 1) / 3.0, Vector3(1, 0, 0), Vector3(0, 1, 0), Vector3(0, 0, 1),
 			Vector3(0.5, 0.5, 0), Vector3(0, 0.5, 0.5), Vector3(0.5, 0, 0.5)]
 		if mouth[f] == 1:
@@ -1219,6 +1275,10 @@ func _build_surface() -> void:
 			c1[o] = sa[0]
 			c1[o + 1] = sa[1]
 			c1[o + 2] = sa[2]
+			var tnv: Vector3 = tns[v]
+			c2[o] = tnv.x
+			c2[o + 1] = tnv.y
+			c2[o + 2] = tnv.z
 			if ckey != "":
 				# 슬롯 q 가 그림의 (q - 돌린 수) 번째 꼭짓점
 				var ip := Vector2.ZERO
@@ -1237,8 +1297,10 @@ func _build_surface() -> void:
 	arr[Mesh.ARRAY_TEX_UV] = uv
 	arr[Mesh.ARRAY_CUSTOM0] = c0
 	arr[Mesh.ARRAY_CUSTOM1] = c1
+	arr[Mesh.ARRAY_CUSTOM2] = c2
 	arr[Mesh.ARRAY_INDEX] = idx
-	var fl: int = (Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT) | (Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM1_SHIFT)
+	var fl: int = (Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT) | (Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM1_SHIFT) \
+		| (Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM2_SHIFT)
 	var m := ArrayMesh.new()
 	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr, [], {}, fl)
 	surface_mi.mesh = m

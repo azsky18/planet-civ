@@ -5,7 +5,7 @@ const LEVELS := [5, 6, 7]
 const LEVEL_LABELS := ["작게 (10,242칸)", "보통 (40,962칸)", "크게 (163,842칸, 느림)"]
 const MODE_LABELS := ["지형", "고도", "기온", "강수량", "판 구조", "기압과 바람", "식생"]
 ## 화면에 표시되는 빌드 이름. PC에서 어떤 버전이 실행 중인지 확인하는 용도.
-const BUILD := "v9.9 시작 부족민이 서로 다른 칸에 서고, 동물은 그 곁 2칸 안에 생기지 않음 + v9.8 구릉·산지 방어 보정 폐지, 낮은 곳에서 치면 고도 차 300m마다 방어 +25% (최대 +75%) + v9.7 도하 공격 +50%"
+const BUILD := "v10.0 구릉·산지는 높이가 아니라 경사로 구분, 비탈로 둘러싸인 평평한 덩어리는 고원, 지형에 고도 음영 + v9.9 시작 부족민이 서로 다른 칸에 섬"
 const COMPASS := ["북", "북동", "동", "남동", "남", "남서", "서", "북서"]
 
 var hs := HexSphere.new()
@@ -712,10 +712,15 @@ func _find_and_look(what: String) -> void:
 				ok = gen.base[k] == TileLayers.Base.LAND and gen.moist[k] == TileLayers.Moist.ARID and gen.relief[k] == 0
 			"mountain":
 				ok = gen.relief[k] == 2
+			"plateau":
+				ok = gen.plateau[k] == 1
 		if ok:
 			var d: Vector3 = hs.centers[k]
 			pitch = -asin(d.y)
 			yaw = atan2(d.x, d.z)
+			if what == "plateau":
+				selected = k
+				_update_info()
 			return
 
 
@@ -816,7 +821,7 @@ func _update_info() -> void:
 	lines.append("[color=#9a917e]위도 %.1f°%s, 경도 %.1f°%s, %s각형 칸[/color]" % [absf(lat), "N" if lat >= 0 else "S", absf(lon), "E" if lon >= 0 else "W", "육" if hs.degree(i) == 6 else "오"])
 	lines.append("")
 	if gen.elevation[i] >= 0.0 and gen.is_lake[i] == 0:
-		lines.append("[b]고도[/b]  %s m, %s" % [_num(hm), WorldGen.RELIEF_NAMES[gen.relief[i]]])
+		lines.append("[b]고도[/b]  %s m, %s" % [_num(hm), gen.relief_name(i)])
 	else:
 		lines.append("[b]수심[/b]  %s m" % _num(absf(hm)))
 	lines.append("[b]연평균 기온[/b]  %.1f °C" % gen.temperature[i])

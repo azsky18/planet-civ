@@ -4,7 +4,7 @@ extends RefCounted
 ## 다른 스크립트에서는 preload 로 쓴다 (새 class_name 은 PC 에서 편집기 없이 실행하면 못 찾는다).
 
 const DIR := "user://saves"
-const VERSION := 3   # v9.3: 국가 식량 창고, 배분 설정 (v9.2 이전 세이브는 받지 않음)
+const VERSION := 4   # v10.0: 기복을 경사로 다시 정함 -> 같은 시드라도 세계가 달라져 v9.9 이전 세이브는 받지 않음
 const SLOTS := ["auto", "quick", "1", "2", "3"]
 const SLOT_NAMES := {"auto": "자동 저장", "quick": "빠른 저장", "1": "저장 칸 1", "2": "저장 칸 2", "3": "저장 칸 3"}
 ## 불러오기를 고른 칸을 다음 장면(game.tscn)에 넘길 때 쓰는 Engine 메타 키
