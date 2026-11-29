@@ -12,6 +12,8 @@ var sel_mi := MeshInstance3D.new()
 var path_mi := MeshInstance3D.new()
 var sel_unit: GameRules.Unit = null
 var sel_camp: GameRules.Camp = null
+var sel_farm: GameRules.Farm = null
+var range_mi := MeshInstance3D.new()   # 고른 야영지의 범위
 
 var _unit_nodes := {}            # unit id -> Node3D
 var _res_nodes := {}             # tile -> [Node3D, Label3D, 마지막 양]
@@ -26,6 +28,9 @@ var _camp_sig: String = "[]"
 # HUD
 var turn_lbl := Label.new()
 var pop_lbl := Label.new()
+var econ_lbl := Label.new()
+var research_panel: PanelContainer
+var research_list := VBoxContainer.new()
 var log_lbl := Label.new()
 var sel_title := Label.new()
 var sel_body := RichTextLabel.new()
@@ -136,6 +141,25 @@ func _scripted(s: String) -> void:
 						break
 		"next":
 			_select_next()
+		"agri":
+			# 점검용: 농업을 바로 안다
+			if not rules.has_tech("agriculture"):
+				rules.techs.append("agriculture")
+			_refresh_hud()
+		"research":
+			_toggle_research()
+		"farm":
+			# 야영지 곁 빈 칸으로 한 칸 옮겨 농지를 세운다
+			if sel_unit != null and not rules.camps.is_empty():
+				var ct: int = rules.camps[0].tile
+				for j in rules.neighbors(ct):
+					if rules.is_land(j) and rules.unit_at(j) == null and TileLayers.can_build(gen, j, TileLayers.Struct.FARM):
+						rules._move_to(sel_unit, j)
+						_act_farm()
+						break
+		"selcamp":
+			if not rules.camps.is_empty():
+				_select_camp(rules.camps[0])
 		"save":
 			_save_to("quick")
 		"savepanel":
@@ -282,10 +306,10 @@ func _fill_save_list() -> void:
 # ---------------------------------------------------------------- 화면 구성
 
 func _setup_rings() -> void:
-	for mi in [sel_mi, path_mi]:
+	for mi in [sel_mi, path_mi, range_mi]:
 		var m := StandardMaterial3D.new()
 		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		m.albedo_color = Color("ffe27a") if mi == sel_mi else Color(1, 1, 1, 0.8)
+		m.albedo_color = Color("ffe27a") if mi == sel_mi else (Color(1, 1, 1, 0.8) if mi == path_mi else Color(0.55, 0.85, 1.0, 0.95))
 		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		m.no_depth_test = false
 		mi.material_override = m
@@ -593,6 +617,8 @@ func _sync_marks(full: bool = false, keep: Dictionary = {}) -> void:
 	for u in rules.player_units():
 		if not tags.has(u.tile):
 			tags[u.tile] = []
+	for f in rules.farms:
+		tags[f.tile] = ["농지 · %s" % ("일꾼 1" if f.pop > 0 else "빈 곳")]
 	for t in tags:
 		var ps: Array = rules.players_at(t)
 		if not ps.is_empty():
@@ -623,7 +649,7 @@ func _sync_marks(full: bool = false, keep: Dictionary = {}) -> void:
 		lbl.text = "\n".join(tags[t])
 		# 야영지 이름 아래 줄에 오도록 (화면 픽셀 기준으로 내림)
 		lbl.offset = Vector2(0, -48) if rules.camp_at(t) != null else Vector2.ZERO
-	var sig: String = str(rules.camp_tiles.keys())
+	var sig: String = str(rules.camp_tiles.keys()) + str(rules.farm_tiles.keys())
 	if sig != _camp_sig:
 		_camp_sig = sig
 		view.recolor()
@@ -684,6 +710,19 @@ func _draw_selection() -> void:
 		t = sel_unit.tile
 	elif sel_camp != null:
 		t = sel_camp.tile
+	elif sel_farm != null:
+		t = sel_farm.tile
+	# 고른 야영지(또는 고른 농지가 딸린 야영지)의 범위를 칸마다 옅은 초록 테두리로
+	var rc: GameRules.Camp = sel_camp
+	if rc == null and sel_farm != null:
+		rc = rules.owner_camp(sel_farm.tile)
+	if rc != null and rules.camps.has(rc):
+		var rm := ImmediateMesh.new()
+		for j in rules.camp_area(rc):
+			_ring(j, rm, 0.0022)
+		range_mi.mesh = rm
+	else:
+		range_mi.mesh = null
 	if t < 0:
 		sel_mi.mesh = null
 		path_mi.mesh = null
@@ -745,6 +784,12 @@ func _setup_ui() -> void:
 	pop_lbl.add_theme_font_size_override("font_size", 13)
 	pop_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	tr.add_child(pop_lbl)
+	tr.add_child(VSeparator.new())
+	econ_lbl.add_theme_font_size_override("font_size", 13)
+	econ_lbl.add_theme_color_override("font_color", Color("e6cf8a"))
+	econ_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	tr.add_child(econ_lbl)
+	tr.add_child(_button("연구 (T)", _toggle_research, true, "기술 고르기"))
 	var fill := Control.new()
 	fill.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -891,7 +936,8 @@ func _setup_ui() -> void:
 	grid.add_theme_constant_override("v_separation", 5)
 	hv.add_child(grid)
 	for pair in [["왼쪽 클릭", "부족민·야영지·칸 고르기 (야영지 배너를 눌러도 됨)"], ["오른쪽 클릭", "이동, 곁의 동물 공격"],
-			["B", "야영지 세우기"], ["G", "채집"], ["J", "야영지에 합류"], ["U", "부족민 내보내기"],
+			["B", "야영지 세우기"], ["F", "농지 세우기 (농업 필요)"], ["G", "채집"], ["J", "야영지에 합류 / 농지 일꾼"],
+				["U", "부족민 내보내기"], ["[ / ]", "고른 야영지 범위 줄이기 / 넓히기"], ["T", "연구"],
 			["N / Tab", "다음 부족민"], ["Space", "이번 턴 쉬기 (체력 1칸 회복)"], ["Enter", "턴 종료"],
 			["드래그 / 휠", "회전 / 확대·축소"], ["Q / E", "시점 돌리기"], ["C", "고른 곳으로 시점 이동"],
 			["F5 / F9", "빠른 저장 / 빠른 불러오기"], ["F1", "이 창 여닫기"], ["Esc", "처음 화면"]]:
@@ -932,6 +978,35 @@ func _setup_ui() -> void:
 	close_b.size_flags_horizontal = Control.SIZE_SHRINK_END
 	sv.add_child(close_b)
 
+	# 연구 판: 기술마다 비용, 효과, 연구 단추
+	research_panel = PanelContainer.new()
+	research_panel.add_theme_stylebox_override("panel", _panel_style(0.95))
+	research_panel.set_anchors_preset(Control.PRESET_CENTER)
+	research_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	research_panel.grow_vertical = Control.GROW_DIRECTION_BOTH
+	research_panel.visible = false
+	root.add_child(research_panel)
+	var rv := VBoxContainer.new()
+	rv.add_theme_constant_override("separation", 8)
+	research_panel.add_child(rv)
+	var rt := Label.new()
+	rt.text = "연구"
+	rt.add_theme_font_override("font", font_title)
+	rt.add_theme_font_size_override("font_size", 20)
+	rt.add_theme_color_override("font_color", UI_GOLD)
+	rv.add_child(rt)
+	rv.add_child(HSeparator.new())
+	research_list.add_theme_constant_override("separation", 6)
+	rv.add_child(research_list)
+	var rhint := Label.new()
+	rhint.text = "야영지 인구 1명마다 턴당 연구 +1, 골드 +1. 남은 연구력은 다음 기술로 이어집니다."
+	rhint.add_theme_font_size_override("font_size", 12)
+	rhint.add_theme_color_override("font_color", UI_MUTED)
+	rv.add_child(rhint)
+	var rclose := _button("닫기 (Esc)", _toggle_research)
+	rclose.size_flags_horizontal = Control.SIZE_SHRINK_END
+	rv.add_child(rclose)
+
 	over_lbl.add_theme_font_override("font", font_title)
 	over_lbl.add_theme_font_size_override("font_size", 40)
 	over_lbl.add_theme_color_override("font_color", UI_GOLD)
@@ -956,6 +1031,48 @@ func _fit_panels() -> void:
 
 func _toggle_help() -> void:
 	help_panel.visible = not help_panel.visible
+
+
+func _toggle_research() -> void:
+	research_panel.visible = not research_panel.visible
+	if research_panel.visible:
+		_fill_research()
+
+
+func _pick_research(id: String) -> void:
+	rules.set_research(id)
+	_fill_research()
+	_refresh_hud()
+
+
+func _fill_research() -> void:
+	for c in research_list.get_children():
+		c.queue_free()
+	for id in GameRules.TECH_ORDER:
+		var tdef: Dictionary = GameRules.TECHS[id]
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 12)
+		var l := RichTextLabel.new()
+		l.bbcode_enabled = true
+		l.fit_content = true
+		l.scroll_active = false
+		l.custom_minimum_size = Vector2(330, 0)
+		l.add_theme_font_override("bold_font", _font_bold)
+		var state: String
+		if rules.has_tech(id):
+			state = "[color=#9fd38a]앎[/color]"
+		elif rules.researching == id:
+			var tl: int = rules.research_turns()
+			state = "[color=#e6cf8a]연구 중 %d/%d%s[/color]" % [mini(rules.science, tdef["cost"]), tdef["cost"], (", %d턴" % tl) if tl > 0 else ""]
+		else:
+			state = "[color=#9a917e]연구 %d[/color]" % tdef["cost"]
+		l.text = "[b]%s[/b]  %s\n[color=#c8c0ad]%s[/color]" % [tdef["name"], state, tdef["desc"]]
+		row.add_child(l)
+		var why: String = rules.research_block_reason(id)
+		var b := _button("연구하기", _pick_research.bind(id), why == "" and rules.researching != id, why)
+		b.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		row.add_child(b)
+		research_list.add_child(row)
 
 
 ## 체력 칸을 UI 로: 남은 칸 초록, 깎인 칸 빨강 (지도 위 막대와 같은 색)
@@ -1097,7 +1214,19 @@ func _refresh_hud() -> void:
 	var camp_pop: int = 0
 	for c in rules.camps:
 		camp_pop += c.pop
-	pop_lbl.text = "부족 인구 %d명 = 야영지 %d곳 %d명 + 부족민 %d명" % [rules.population(), rules.camps.size(), camp_pop, units]
+	var farm_pop: int = 0
+	for f in rules.farms:
+		farm_pop += f.pop
+	pop_lbl.text = "인구 %d명 = 야영지 %d곳 %d명 + 농지 %d명 + 부족민 %d명" % [rules.population(), rules.camps.size(), camp_pop, farm_pop, units]
+	var rs: String = "고르지 않음"
+	if rules.researching != "":
+		var td: Dictionary = GameRules.TECHS[rules.researching]
+		rs = "%s %d/%d" % [td["name"], mini(rules.science, td["cost"]), td["cost"]]
+	elif rules.science > 0:
+		rs = "모은 연구 %d" % rules.science
+	econ_lbl.text = "골드 %d (%+d)   연구 %s (%+d)" % [rules.gold, rules.gold_per_turn(), rs, rules.science_per_turn()]
+	if research_panel != null and research_panel.visible:
+		_fill_research()
 	var lines: Array = []
 	for e in rules.events.slice(-6):
 		lines.append(e)
@@ -1114,6 +1243,8 @@ func _refresh_selection() -> void:
 		c.queue_free()
 	if sel_unit != null and not rules.units.has(sel_unit):
 		sel_unit = null
+	if sel_camp != null and not rules.camps.has(sel_camp):
+		sel_camp = null
 	_set_hp_row(0, 0)
 	if sel_unit != null:
 		var u: GameRules.Unit = sel_unit
@@ -1127,14 +1258,27 @@ func _refresh_selection() -> void:
 			t.append("[color=#9fd38a]채집 가능: %s, 식량 %d[/color]" % [GameRules.RES_NAMES[rules.res_kind[gt]], rules.res_amt[gt]])
 		if not u.path.is_empty():
 			t.append("[color=#9a917e]목적지까지 %d칸[/color]" % u.path.size())
+		if u.carry >= GameRules.FOOD_PER_POP:
+			t.append("[color=#9a917e]턴마다 들고 있는 식량 %d을 먹음[/color]" % GameRules.FOOD_PER_POP)
+		else:
+			var any_food := false
+			for cc in rules.camps:
+				any_food = any_food or cc.food > 0
+			t.append("[color=#9a917e]가까운 야영지 창고에서 식량 1을 꺼내 먹음[/color]" if any_food else "[color=#e07a5f]먹을 것이 없음: 턴이 끝나면 굶어 체력 -1[/color]")
 		sel_body.text = "\n".join(t)
 		var why_c: String = rules.camp_block_reason(u)
 		sel_buttons.add_child(_button("야영지 B", _act_camp, why_c == "", why_c if why_c != "" else "야영지 세우기"))
 		var why_g: String = rules.gather_block_reason(u)
 		sel_buttons.add_child(_button("채집 G", _act_gather, why_g == "", why_g if why_g != "" else "채집"))
+		if rules.farm_at(u.tile) == null:
+			var why_f: String = rules.farm_block_reason(u)
+			sel_buttons.add_child(_button("농지 F", _act_farm, why_f == "", why_f if why_f != "" else "농지를 세우고 일꾼이 됨 (턴당 식량 +%d)" % GameRules.FARM_FOOD))
 		if rules.camp_at(u.tile) != null:
 			var why_j: String = rules.join_block_reason(u)
 			sel_buttons.add_child(_button("합류 J", _act_join, why_j == "", why_j if why_j != "" else "야영지에 합류"))
+		elif rules.farm_at(u.tile) != null:
+			var why_jf: String = rules.farm_join_block_reason(u)
+			sel_buttons.add_child(_button("일꾼 J", _act_join, why_jf == "", why_jf if why_jf != "" else "농지 일꾼이 됨"))
 		sel_buttons.add_child(_button("쉬기 Space", _act_rest, u.mp > 0, "이번 턴 쉬기 (다음 턴 체력 1칸 회복)"))
 	elif sel_camp != null:
 		var c: GameRules.Camp = sel_camp
@@ -1143,7 +1287,18 @@ func _refresh_selection() -> void:
 		var need: int = GameRules.growth_need(c.pop)
 		var t2: Array = []
 		t2.append("[b]인구[/b] %d/%d   [b]식량[/b] %d/%d   [b]턴당[/b] %+d" % [c.pop, GameRules.CAMP_MAX_POP, c.food, need, net])
-		t2.append("[color=#9a917e]일하는 칸 %d곳, 모닥불 +%d, 먹는 양 -%d[/color]" % [rules.camp_worked(c).size(), GameRules.CAMP_BONUS, GameRules.FOOD_PER_POP * c.pop])
+		var inc: Dictionary = rules.camp_income(c)
+		var parts: Array = ["농지 %d곳 +%d" % [inc["farms"], inc["farm"]]]
+		if inc["pottery"] > 0:
+			parts.append("토기 +%d" % inc["pottery"])
+		parts.append("먹는 양 -%d (인구 %d%s)" % [inc["eat"], c.pop, (", 농지 일꾼 %d" % inc["workers"]) if inc["workers"] > 0 else ""])
+		t2.append("[color=#9a917e]%s[/color]" % ", ".join(parts))
+		var outside: int = rules.store_eaters()
+		if outside > 0:
+			t2.append("[color=#9a917e]밖의 부족민 %d명도 식량이 없으면 가까운 창고에서 꺼내 먹음[/color]" % outside)
+		t2.append("[b]골드[/b] +%d   [b]연구[/b] +%d   [b]범위[/b] %d칸" % [GameRules.GOLD_PER_POP * c.pop, GameRules.SCIENCE_PER_POP * c.pop, c.radius])
+		if net < 0:
+			t2.append("[color=#e07a5f]식량이 줄고 있습니다. %d턴 뒤 바닥 (사냥·채집하거나 농지를 지으세요)[/color]" % int(ceil(float(c.food + 1) / float(-net))))
 		if c.pop >= GameRules.CAMP_MAX_POP:
 			t2.append("[color=#d9a066]인구가 가득 찼습니다. 부족민을 내보내세요.[/color]")
 		elif net > 0:
@@ -1151,7 +1306,23 @@ func _refresh_selection() -> void:
 		sel_body.text = "\n".join(t2)
 		var why_r: String = rules.release_block_reason(c)
 		var rel_txt: String = "내보내기 U" if c.pop > 1 else "모두 떠나기 U"
+		sel_buttons.add_child(_button("범위 − [", func(): _act_range(-1), c.radius > GameRules.CAMP_RANGE_MIN, "범위 줄이기"))
+		sel_buttons.add_child(_button("범위 + ]", func(): _act_range(1), c.radius < GameRules.CAMP_RANGE_MAX, "범위 넓히기 (최대 %d칸)" % GameRules.CAMP_RANGE_MAX))
 		sel_buttons.add_child(_button(rel_txt, _act_release, why_r == "", why_r if why_r != "" else ("부족민 1명 내보내기" if c.pop > 1 else "마지막 사람이 떠나면 야영지가 사라집니다")))
+	elif sel_farm != null:
+		var f: GameRules.Farm = sel_farm
+		sel_title.text = "농지"
+		var oc: GameRules.Camp = rules.owner_camp(f.tile)
+		var t3: Array = []
+		t3.append("[b]일꾼[/b] %d/%d   [b]식량[/b] 턴당 +%d" % [f.pop, GameRules.FARM_MAX_POP, GameRules.FARM_FOOD * f.pop])
+		if oc != null:
+			t3.append("[color=#9a917e]%s에 식량을 댐 (일꾼도 그 창고에서 먹음)[/color]" % oc.name)
+		else:
+			t3.append("[color=#e07a5f]어느 야영지 범위에도 들지 않아 식량을 대지 못함[/color]")
+		if f.pop == 0:
+			t3.append("[color=#d9a066]일꾼이 없습니다. 부족민을 보내 일꾼 J 를 누르세요.[/color]")
+		sel_body.text = "\n".join(t3)
+		sel_buttons.add_child(_button("일꾼 내보내기 U", _act_release, f.pop > 0, "일꾼을 부족민으로 내보냄 (농지는 남음)"))
 	else:
 		sel_title.text = "수렵채집 부족"
 		if _movable_count() == 0:
@@ -1237,6 +1408,15 @@ func _play_fights() -> void:
 				get_viewport().get_texture().get_image().save_png(fight_shots % _fight_shot_n)
 				_fight_shot_n += 1
 			await get_tree().create_timer(0.32).timeout
+		if f.get("retreat", "") != "":
+			# 이동력이 높은 쪽이 체력 1에서 물러난다: 쓰러지는 연출 없이 제자리로 (방어자는 물러난 칸으로)
+			var back := create_tween()
+			back.tween_property(an, "position", home, 0.15)
+			if f["retreat"] == "def":
+				var to_tf: Transform3D = _frame(_ground(int(f["retreat_tile"])))
+				back.parallel().tween_property(dn, "position", to_tf.origin, 0.25)
+			await back.finished
+			continue
 		var loser: Node3D = dn if dh <= 0 else an
 		var tl := create_tween()
 		tl.tween_property(loser, "scale", Vector3.ONE * 0.05, 0.3)
@@ -1283,8 +1463,41 @@ func _act_gather() -> void:
 	_after_action()
 
 
+func _act_farm() -> void:
+	if sel_unit == null:
+		return
+	var why: String = rules.farm_block_reason(sel_unit)
+	if why != "":
+		_say("농지를 세울 수 없음: " + why)
+		return
+	var f: GameRules.Farm = rules.build_farm(sel_unit)
+	sel_unit = null
+	sel_farm = f
+	sel_camp = null
+	_say("농지를 세웠습니다.")
+	_after_action()
+
+
+func _act_range(d: int) -> void:
+	if sel_camp == null:
+		return
+	if rules.set_camp_radius(sel_camp, sel_camp.radius + d):
+		_after_action()
+
+
 func _act_join() -> void:
 	if sel_unit == null:
+		return
+	if rules.farm_at(sel_unit.tile) != null:
+		var why_f: String = rules.farm_join_block_reason(sel_unit)
+		if why_f != "":
+			_say("일꾼이 될 수 없음: " + why_f)
+			return
+		var fm: GameRules.Farm = rules.farm_at(sel_unit.tile)
+		rules.join_farm(sel_unit)
+		sel_unit = null
+		sel_farm = fm
+		_after_action()
 		return
 	var why: String = rules.join_block_reason(sel_unit)
 	if why != "":
@@ -1298,6 +1511,13 @@ func _act_join() -> void:
 
 
 func _act_release() -> void:
+	if sel_farm != null:
+		var fu: GameRules.Unit = rules.release_farm(sel_farm)
+		if fu != null:
+			sel_farm = null
+			sel_unit = fu
+			_after_action()
+		return
 	var c: GameRules.Camp = sel_camp
 	if c == null and sel_unit != null:
 		c = rules.camp_at(sel_unit.tile)
@@ -1337,6 +1557,7 @@ func _end_turn() -> void:
 	_say("")
 	sel_camp = null
 	sel_unit = null
+	sel_farm = null
 	if not rules.fights.is_empty():
 		await _play_fights()
 	_sync_marks()
@@ -1349,6 +1570,7 @@ func _end_turn() -> void:
 func _select_camp(c: GameRules.Camp) -> void:
 	sel_camp = c
 	sel_unit = null
+	sel_farm = null
 	_draw_selection()
 	_refresh_hud()
 
@@ -1371,6 +1593,7 @@ func _select_next() -> void:
 		if u.mp > 0 and u.path.is_empty():
 			sel_unit = u
 			sel_camp = null
+			sel_farm = null
 			_look_at_tile(u.tile)
 			_draw_selection()
 			_refresh_hud()
@@ -1400,12 +1623,18 @@ func _on_left_click(t: int) -> void:
 		var idx: int = ps.find(sel_unit)
 		sel_unit = ps[(idx + 1) % ps.size()]
 		sel_camp = null
+		sel_farm = null
 	elif rules.camp_at(t) != null:
 		_select_camp(rules.camp_at(t))
 		return
+	elif rules.farm_at(t) != null:
+		sel_unit = null
+		sel_camp = null
+		sel_farm = rules.farm_at(t)
 	else:
 		sel_unit = null
 		sel_camp = null
+		sel_farm = null
 		# 빈 칸을 누르면 그 칸 정보를 오른쪽 창에 고정한다 (한 번 더 누르면 풀림)
 		selected = -1 if selected == t else t
 		_draw_selection()
@@ -1450,6 +1679,14 @@ func _unhandled_input(event: InputEvent) -> void:
 				_act_gather()
 			KEY_J:
 				_act_join()
+			KEY_F:
+				_act_farm()
+			KEY_T:
+				_toggle_research()
+			KEY_BRACKETLEFT, KEY_MINUS:
+				_act_range(-1)
+			KEY_BRACKETRIGHT, KEY_EQUAL:
+				_act_range(1)
 			KEY_U:
 				_act_release()
 			KEY_SPACE:
@@ -1459,6 +1696,8 @@ func _unhandled_input(event: InputEvent) -> void:
 					_look_at_tile(sel_unit.tile)
 				elif sel_camp != null:
 					_look_at_tile(sel_camp.tile)
+				elif sel_farm != null:
+					_look_at_tile(sel_farm.tile)
 			KEY_F1:
 				_toggle_help()
 			KEY_F5:
@@ -1466,7 +1705,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_F9:
 				_load_from("quick")
 			KEY_ESCAPE:
-				if save_panel.visible:
+				if research_panel.visible:
+					research_panel.visible = false
+				elif save_panel.visible:
 					save_panel.visible = false
 				elif help_panel.visible:
 					help_panel.visible = false
@@ -1495,12 +1736,9 @@ func _update_info() -> void:
 	var lines: Array = []
 	lines.append("[font_size=16][color=#c9a75a]%s[/color][/font_size]%s" % [_terrain_name(i), "  [color=#9a917e]고정[/color]" if selected >= 0 else ""])
 	if rules.is_land(i):
-		var y: Vector3i = TileLayers.yields(gen, i)
 		var dfn: int = int(round((rules.terrain_defense(i) - 1.0) * 100.0))
-		var row: String = "[color=#9a917e]식량[/color] %d" % y.x
 		if dfn > 0:
-			row += "    [color=#9a917e]방어[/color] +%d%%" % dfn
-		lines.append(row)
+			lines.append("[color=#9a917e]방어[/color] +%d%%" % dfn)
 	var r: int = rules.res_kind[i]
 	if r != GameRules.Res.NONE:
 		if rules.res_amt[i] > 0:
@@ -1509,7 +1747,15 @@ func _update_info() -> void:
 			lines.append("[color=#9a917e]%s  다 거둠, %d턴 뒤 다시 자람[/color]" % [GameRules.RES_NAMES[r], rules.res_wait[i]])
 	var c: GameRules.Camp = rules.camp_at(i)
 	if c != null:
-		lines.append("[b]%s[/b]  인구 %d" % [c.name, c.pop])
+		lines.append("[b]%s[/b]  인구 %d, 범위 %d칸" % [c.name, c.pop, c.radius])
+	var fm: GameRules.Farm = rules.farm_at(i)
+	if fm != null:
+		var fo: GameRules.Camp = rules.owner_camp(i)
+		lines.append("[b]농지[/b]  일꾼 %d/%d → %s" % [fm.pop, GameRules.FARM_MAX_POP, fo.name if fo != null else "소속 없음"])
+	elif rules.is_land(i) and rules.camp_at(i) == null:
+		var ow: GameRules.Camp = rules.owner_camp(i)
+		if ow != null:
+			lines.append("[color=#9a917e]%s 범위[/color]" % ow.name)
 	var ps: Array = rules.players_at(i)
 	if not ps.is_empty():
 		lines.append("부족민 %d명" % ps.size())
@@ -1518,9 +1764,14 @@ func _update_info() -> void:
 		var col: String = "#d9d0b8" if a.side() == GameRules.Side.PREY else "#e3a493"
 		lines.append("[b][color=%s]%s[/color][/b] %s   체력 %d/%d" % [col, a.name(), stat_text(a), a.hp, a.info()["hp"]])
 		if sel_unit != null and rules.units.has(sel_unit):
-			var odds: int = int(round(rules.attack_odds(sel_unit, a) * 100.0))
+			var oo: Array = rules.attack_outcomes(sel_unit, a)
+			var odds: int = int(round(oo[0] * 100.0))
 			var oc: String = "#9fd38a" if odds >= 60 else ("#d9b46a" if odds >= 40 else "#e07a5f")
 			lines.append("공격 승률 [b][color=%s]%d%%[/color][/b]%s" % [oc, odds, "" if rules.is_adjacent(sel_unit.tile, i) else "  [color=#9a917e](곁으로 가야 함)[/color]"])
+			var rpct: int = int(round((oo[1] + oo[2]) * 100.0))
+			if rpct > 0:
+				var who: String = "부족민" if oo[1] > 0.0 else a.name()
+				lines.append("[color=#9a917e]%s 후퇴 %d%%, 쓰러짐 %d%%[/color]" % [who, rpct, int(round(oo[3] * 100.0))])
 	info_lbl.text = "\n".join(lines)
 	_fit_panels.call_deferred()
 

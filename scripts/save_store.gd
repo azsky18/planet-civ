@@ -4,7 +4,7 @@ extends RefCounted
 ## 다른 스크립트에서는 preload 로 쓴다 (새 class_name 은 PC 에서 편집기 없이 실행하면 못 찾는다).
 
 const DIR := "user://saves"
-const VERSION := 1
+const VERSION := 2   # v9.2: 농지, 골드, 연구, 야영지 범위 (규칙이 바뀌어 v9.0 세이브는 받지 않음)
 const SLOTS := ["auto", "quick", "1", "2", "3"]
 const SLOT_NAMES := {"auto": "자동 저장", "quick": "빠른 저장", "1": "저장 칸 1", "2": "저장 칸 2", "3": "저장 칸 3"}
 ## 불러오기를 고른 칸을 다음 장면(game.tscn)에 넘길 때 쓰는 Engine 메타 키

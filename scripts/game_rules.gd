@@ -9,15 +9,40 @@ extends RefCounted
 ## - 부족민은 야생 식량을 채집하거나 동물을 사냥해 식량을 들고 다니다 야영지에 들어가면 내려놓는다.
 ## - 야영지에 식량이 성장 기준만큼 모이면 턴이 끝날 때 인구가 1 는다.
 ## - 전투는 문명3 방식: 공격력 대 (지형 보정을 받은) 방어력으로 한 합씩 겨뤄 진 쪽이 체력 1을 잃고, 체력이 0이 되면 쓰러진다.
+##   상대보다 이동력이 높은 쪽은 체력이 1 남으면 싸움을 멈추고 물러난다.
+##
+## v9.2 인구·식량·연구
+## - 모든 인구(야영지 인구, 농지 일꾼, 부족민)는 턴마다 식량 1을 먹는다. 땅은 저절로 식량을 내지 않는다.
+##   부족민은 들고 있는 식량을 먼저 먹고, 없으면 가장 가까운 야영지 창고에서 꺼내 먹는다. 둘 다 없으면 굶어 체력이 1 준다.
+## - 야영지 인구 1명마다 턴당 골드 +1, 연구 +1.
+## - 농지: 부족민이 야영지처럼 그 자리에 세우고 일꾼(최대 1)이 된다. 일꾼 1명당 턴당 식량 +2.
+##   야영지 범위 안에만 세울 수 있고, 범위가 닿는 가장 가까운 야영지에 저절로 딸려 그 야영지에 식량을 댄다.
+## - 야영지는 범위(1~3칸)를 정한다.
+## - 야영지가 하나라도 있으면 연구할 수 있다. 처음 기술: 농업(농지 해금), 토기(야영지마다 턴당 식량 +1).
 
 const L := preload("res://scripts/tile_layers.gd")
 
 const CAMP_MAX_POP := 3
 const CARRY_MAX := 10
 const CAMP_MIN_GAP := 2          # 다른 야영지에서 이 칸 수 이내에는 세울 수 없다
-const FOOD_PER_POP := 2          # 야영지 인구 1명이 턴마다 먹는 식량
-const CAMP_BONUS := 1            # 야영지 모닥불: 턴마다 식량 +1
+const FOOD_PER_POP := 1          # 인구 1명(야영지 인구, 농지 일꾼, 부족민)이 턴마다 먹는 식량
 const START_UNITS := 2
+const START_CARRY := 5           # 처음 부족민이 들고 오는 식량 (야영지를 세우기 전까지 먹을 것)
+const CAMP_RANGE_MIN := 1
+const CAMP_RANGE_MAX := 3
+const CAMP_RANGE_DEFAULT := 2
+const FARM_FOOD := 2             # 농지 일꾼 1명당 턴당 식량
+const FARM_MAX_POP := 1
+const GOLD_PER_POP := 1          # 야영지 인구 1명당
+const SCIENCE_PER_POP := 1
+const POTTERY_FOOD := 1          # 토기: 야영지마다 턴당 식량 +1
+
+## 기술. req 는 먼저 알아야 하는 기술들.
+const TECHS := {
+	"agriculture": {"name": "농업", "cost": 10, "req": [], "desc": "농지를 지을 수 있습니다."},
+	"pottery": {"name": "토기", "cost": 8, "req": [], "desc": "야영지마다 받는 식량 턴당 +1."},
+}
+const TECH_ORDER := ["agriculture", "pottery"]
 
 ## 성장에 필요한 식량 (지금 인구 기준)
 static func growth_need(pop: int) -> int:
@@ -82,6 +107,13 @@ class Camp:
 	var pop: int = 1
 	var food: int = 0
 	var name: String = ""
+	var radius: int = CAMP_RANGE_DEFAULT   # 이 야영지의 범위 (칸)
+
+
+class Farm:
+	var id: int
+	var tile: int
+	var pop: int = 1                       # 일꾼 (최대 FARM_MAX_POP)
 
 
 var gen: WorldGen
@@ -95,6 +127,12 @@ var units: Array = []            # Unit
 var occ := {}                    # 칸 -> 그 칸의 유닛들 (Array)
 var camps: Array = []            # Camp
 var camp_tiles := {}             # 칸 -> Camp
+var farms: Array = []            # Farm
+var farm_tiles := {}             # 칸 -> Farm
+var gold: int = 0
+var science: int = 0             # 모아 둔 연구력 (고른 기술에 쓰이고 남으면 이어짐)
+var researching: String = ""     # 지금 연구 중인 기술 id
+var techs: Array = []            # 아는 기술 id
 var events: Array = []              # 최근 사건 (문자열)
 var fights: Array = []              # 아직 화면에 보여 주지 않은 전투 기록 (game.gd 가 한 합씩 재생하고 비운다)
 var start_tile: int = -1
@@ -116,8 +154,8 @@ func setup(world: WorldGen, seed_v: int) -> void:
 	_place_animals()
 	_ensure_start_food()
 	for _k in START_UNITS:
-		spawn("tribe", start_tile)
-	note("부족민 %d명이 새 땅에 닿았습니다. 한 명이 야영지를 세우고, 다른 한 명은 식량을 모아 오세요." % START_UNITS)
+		spawn("tribe", start_tile).carry = START_CARRY
+	note("부족민 %d명이 새 땅에 닿았습니다. 모두 턴마다 식량 1을 먹습니다. 한 명이 야영지를 세우고, 다른 한 명은 식량을 모아 오세요." % START_UNITS)
 
 
 # ---------------------------------------------------------------- 저장·불러오기
@@ -134,7 +172,10 @@ func to_save() -> Dictionary:
 				"acted": u.acted, "path": u.path.duplicate()})
 	var cs: Array = []
 	for c in camps:
-		cs.append({"id": c.id, "tile": c.tile, "pop": c.pop, "food": c.food, "name": c.name})
+		cs.append({"id": c.id, "tile": c.tile, "pop": c.pop, "food": c.food, "name": c.name, "radius": c.radius})
+	var fs: Array = []
+	for f in farms:
+		fs.append({"id": f.id, "tile": f.tile, "pop": f.pop})
 	var layers := {}
 	for k in GEN_LAYERS:
 		layers[k] = gen.get(k).duplicate()
@@ -143,6 +184,7 @@ func to_save() -> Dictionary:
 		"res_kind": res_kind.duplicate(), "res_amt": res_amt.duplicate(), "res_wait": res_wait.duplicate(),
 		"units": us, "camps": cs, "events": events.duplicate(), "start_tile": start_tile,
 		"animal_target": animal_target, "next_id": _next_id, "game_over": game_over, "layers": layers,
+		"farms": fs, "gold": gold, "science": science, "researching": researching, "techs": techs.duplicate(),
 	}
 
 
@@ -191,8 +233,22 @@ func load_save(world: WorldGen, d: Dictionary) -> String:
 		c.pop = int(e["pop"])
 		c.food = int(e["food"])
 		c.name = e["name"]
+		c.radius = int(e.get("radius", CAMP_RANGE_DEFAULT))
 		camps.append(c)
 		camp_tiles[c.tile] = c
+	farms.clear()
+	farm_tiles.clear()
+	for e in d.get("farms", []):
+		var f := Farm.new()
+		f.id = int(e["id"])
+		f.tile = int(e["tile"])
+		f.pop = int(e["pop"])
+		farms.append(f)
+		farm_tiles[f.tile] = f
+	gold = int(d.get("gold", 0))
+	science = int(d.get("science", 0))
+	researching = String(d.get("researching", ""))
+	techs = Array(d.get("techs", [])).duplicate()
 	events = d["events"].duplicate()
 	fights.clear()
 	start_tile = int(d["start_tile"])
@@ -551,10 +607,16 @@ func player_units() -> Array:
 	return out
 
 
+func farm_at(i: int) -> Farm:
+	return farm_tiles.get(i, null)
+
+
 func population() -> int:
 	var p: int = player_units().size()
 	for c in camps:
 		p += c.pop
+	for f in farms:
+		p += f.pop
 	return p
 
 
@@ -568,6 +630,8 @@ func camp_block_reason(u: Unit) -> String:
 		return "빙설 위에는 세울 수 없음"
 	if camp_at(i) != null:
 		return "이미 야영지가 있음"
+	if farm_at(i) != null:
+		return "농지 위에는 세울 수 없음"
 	var near: Dictionary = within(i, CAMP_MIN_GAP)
 	for c in camps:
 		if near.has(c.tile):
@@ -633,38 +697,209 @@ func release_unit(c: Camp) -> Unit:
 		note("%s에서 부족민 1명이 나왔습니다 (인구 %d)." % [c.name, c.pop])
 		return u
 	u.carry = mini(c.food, CARRY_MAX)
+	_remove_camp(c)
+	note("%s의 마지막 사람이 떠나 야영지가 사라졌습니다 (식량 %d 챙김)." % [c.name, u.carry])
+	return u
+
+
+func _remove_camp(c: Camp) -> void:
 	camps.erase(c)
 	camp_tiles.erase(c.tile)
 	if gen.structure[c.tile] == L.Struct.CAMP:
 		L._remove_structure(gen, c.tile)
 		gen.refresh_biome(c.tile)
-	note("%s의 마지막 사람이 떠나 야영지가 사라졌습니다 (식량 %d 챙김)." % [c.name, u.carry])
-	return u
 
 
-## 야영지 사람들이 일하는 칸: 야영지 칸 + 인구 수 - 1 만큼 둘레에서 식량이 많은 칸
-func camp_worked(c: Camp) -> Array:
-	var out: Array = [c.tile]
-	var cand: Array = []
-	for j in neighbors(c.tile):
-		if is_land(j) and camp_at(j) == null:
-			cand.append([L.yields(gen, j).x, j])
-	cand.sort_custom(func(a, b): return a[0] > b[0])
-	for k in mini(c.pop - 1, cand.size()):
-		out.append(cand[k][1])
+## 야영지 범위 안의 칸 -> 야영지에서 떨어진 칸 수
+func camp_area(c: Camp) -> Dictionary:
+	return within(c.tile, c.radius)
+
+
+func set_camp_radius(c: Camp, r: int) -> bool:
+	r = clampi(r, CAMP_RANGE_MIN, CAMP_RANGE_MAX)
+	if r == c.radius:
+		return false
+	c.radius = r
+	note("%s의 범위를 %d칸으로 정했습니다." % [c.name, r])
+	return true
+
+
+## 칸 i 를 범위에 넣은 야영지 가운데 가장 가까운 곳 (거리가 같으면 먼저 세운 곳). 없으면 null.
+func owner_camp(i: int) -> Camp:
+	var best: Camp = null
+	var bd: int = 99
+	for c in camps:
+		var area: Dictionary = camp_area(c)
+		if area.has(i) and (area[i] < bd or (area[i] == bd and c.id < best.id)):
+			best = c
+			bd = area[i]
+	return best
+
+
+func camp_farms(c: Camp) -> Array:
+	var out: Array = []
+	for f in farms:
+		if owner_camp(f.tile) == c:
+			out.append(f)
 	return out
 
 
-## 야영지의 턴당 식량 (일하는 칸 산출 + 모닥불 - 먹는 양)
+## 야영지의 턴당 식량 내역. farm: 딸린 농지 산출, pottery: 토기, eat: 야영지 인구와 딸린 농지 일꾼이 먹는 양
+func camp_income(c: Camp) -> Dictionary:
+	var farm: int = 0
+	var workers: int = 0
+	for f in camp_farms(c):
+		farm += FARM_FOOD * f.pop
+		workers += f.pop
+	var pot: int = POTTERY_FOOD if has_tech("pottery") else 0
+	return {"farm": farm, "pottery": pot, "eat": FOOD_PER_POP * (c.pop + workers), "workers": workers,
+			"farms": camp_farms(c).size()}
+
+
+## 야영지의 턴당 식량 (농지 + 토기 - 먹는 양). 밖에 나간 부족민이 창고에서 꺼내 먹는 양은 뺀 값.
 func camp_net(c: Camp) -> int:
-	var f: int = CAMP_BONUS
-	for j in camp_worked(c):
-		f += L.yields(gen, j).x
-	f -= FOOD_PER_POP * c.pop
-	# 혼자 남은 야영지도 둘레를 뒤져 조금씩은 모은다 (부족민을 다 잃어도 다시 일어설 수 있게)
-	if c.pop == 1:
-		f = maxi(f, 1)
+	var inc: Dictionary = camp_income(c)
+	return inc["farm"] + inc["pottery"] - inc["eat"]
+
+
+# ---------------------------------------------------------------- 농지
+
+func farm_block_reason(u: Unit) -> String:
+	if not has_tech("agriculture"):
+		return "농업을 먼저 연구해야 함"
+	var i: int = u.tile
+	if camp_at(i) != null:
+		return "야영지 칸에는 지을 수 없음"
+	if farm_at(i) != null:
+		return "이미 농지가 있음"
+	if owner_camp(i) == null:
+		return "야영지 범위 안이어야 함"
+	var why: String = L.build_block_reason(gen, i, L.Struct.FARM)
+	if why != "":
+		return why
+	return ""
+
+
+## 부족민이 그 자리에 농지를 세우고 일꾼이 된다. 들고 있던 식량은 딸린 야영지 창고로 간다.
+func build_farm(u: Unit) -> Farm:
+	if farm_block_reason(u) != "":
+		return null
+	var f := Farm.new()
+	f.id = _next_id
+	_next_id += 1
+	f.tile = u.tile
+	f.pop = 1
+	farms.append(f)
+	farm_tiles[f.tile] = f
+	var c: Camp = owner_camp(f.tile)
+	c.food += u.carry
+	remove_unit(u)
+	L.build(gen, f.tile, L.Struct.FARM)
+	gen.refresh_biome(f.tile)
+	note("농지를 세웠습니다. %s에 턴당 식량 %d을 댑니다." % [c.name, FARM_FOOD])
 	return f
+
+
+func farm_join_block_reason(u: Unit) -> String:
+	var f: Farm = farm_at(u.tile)
+	if f == null:
+		return "농지 안에 있어야 함"
+	if f.pop >= FARM_MAX_POP:
+		return "일꾼이 이미 있음 (최대 %d)" % FARM_MAX_POP
+	return ""
+
+
+func join_farm(u: Unit) -> bool:
+	if farm_join_block_reason(u) != "":
+		return false
+	var f: Farm = farm_at(u.tile)
+	f.pop += 1
+	var c: Camp = owner_camp(f.tile)
+	if c != null:
+		c.food += u.carry
+	remove_unit(u)
+	note("부족민이 농지 일꾼이 되었습니다.")
+	return true
+
+
+## 농지 일꾼을 부족민으로 내보낸다. 농지는 빈 채로 남는다.
+func release_farm(f: Farm) -> Unit:
+	if f.pop <= 0:
+		return null
+	f.pop -= 1
+	var u: Unit = spawn("tribe", f.tile)
+	note("농지 일꾼이 부족민으로 나왔습니다. 농지는 비어 있습니다.")
+	return u
+
+
+# ---------------------------------------------------------------- 연구·골드
+
+func has_tech(id: String) -> bool:
+	return techs.has(id)
+
+
+func gold_per_turn() -> int:
+	var g: int = 0
+	for c in camps:
+		g += GOLD_PER_POP * c.pop
+	return g
+
+
+func science_per_turn() -> int:
+	var s: int = 0
+	for c in camps:
+		s += SCIENCE_PER_POP * c.pop
+	return s
+
+
+func research_block_reason(id: String) -> String:
+	if camps.is_empty():
+		return "야영지가 있어야 연구할 수 있음"
+	if not TECHS.has(id):
+		return "없는 기술"
+	if has_tech(id):
+		return "이미 앎"
+	for r in TECHS[id]["req"]:
+		if not has_tech(r):
+			return "%s 먼저" % TECHS[r]["name"]
+	return ""
+
+
+func set_research(id: String) -> bool:
+	if research_block_reason(id) != "":
+		return false
+	researching = id
+	return true
+
+
+## 지금 연구가 끝나기까지 남은 턴 (-1 이면 연구력이 없음)
+func research_turns() -> int:
+	if researching == "":
+		return -1
+	var left: int = maxi(int(TECHS[researching]["cost"]) - science, 0)
+	if left == 0:
+		return 1
+	var sp: int = science_per_turn()
+	return -1 if sp <= 0 else int(ceil(float(left) / float(sp)))
+
+
+func _research_step() -> void:
+	gold += gold_per_turn()
+	science += science_per_turn()
+	if researching == "" or has_tech(researching):
+		researching = ""
+		return
+	var cost: int = TECHS[researching]["cost"]
+	if science >= cost:
+		science -= cost
+		techs.append(researching)
+		note("%s 깨쳤습니다. %s" % [josa(TECHS[researching]["name"], "을"), TECHS[researching]["desc"]])
+		researching = ""
+		for id in TECH_ORDER:
+			if research_block_reason(id) == "":
+				researching = id
+				note("다음 연구: %s" % TECHS[id]["name"])
+				break
 
 
 # ---------------------------------------------------------------- 채집
@@ -878,15 +1113,73 @@ static func win_chance(p: float, ha: int, hd: int) -> float:
 	return f[ha][hd]
 
 
-func attack_odds(att: Unit, def: Unit) -> float:
+## 이동력이 상대보다 높은 쪽은 체력이 1 남으면 싸움을 멈추고 물러난다 (처음부터 체력 1이면 물러나지 않는다).
+func can_retreat(u: Unit, foe: Unit) -> bool:
+	return int(u.info()["mp"]) > int(foe.info()["mp"]) and u.hp > 1
+
+
+## 방어자가 물러날 칸: 공격자에게서 가장 먼 들어갈 수 있는 이웃 칸. 없으면 -1.
+func retreat_tile(u: Unit, foe: Unit) -> int:
+	var best: int = -1
+	var bd: float = 2.0
+	for j in neighbors(u.tile):
+		if j == foe.tile or not can_enter(u, j):
+			continue
+		if u.side() == Side.PLAYER and unit_at(j) != null and players_at(j).is_empty():
+			continue
+		var dd: float = hs.centers[j].dot(hs.centers[foe.tile])
+		if dd < bd:
+			bd = dd
+			best = j
+	return best
+
+
+## 후퇴를 넣은 싸움 결과 확률: [공격자 승, 공격자 후퇴, 방어자 후퇴, 공격자 패]
+static func fight_odds(p: float, ha: int, hd: int, att_ret: bool, def_ret: bool) -> Array:
+	var f: Array = []
+	for a in ha + 1:
+		var row: Array = []
+		for d in hd + 1:
+			row.append([0.0, 0.0, 0.0, 0.0])
+		f.append(row)
+	for a in range(1, ha + 1):
+		for d in range(1, hd + 1):
+			var hit: Array
+			if d - 1 == 0:
+				hit = [1.0, 0.0, 0.0, 0.0]
+			elif d - 1 == 1 and def_ret:
+				hit = [0.0, 0.0, 1.0, 0.0]
+			else:
+				hit = f[a][d - 1]
+			var miss: Array
+			if a - 1 == 0:
+				miss = [0.0, 0.0, 0.0, 1.0]
+			elif a - 1 == 1 and att_ret:
+				miss = [0.0, 1.0, 0.0, 0.0]
+			else:
+				miss = f[a - 1][d]
+			var out: Array = []
+			for k in 4:
+				out.append(p * hit[k] + (1.0 - p) * miss[k])
+			f[a][d] = out
+	return f[ha][hd]
+
+
+func attack_outcomes(att: Unit, def: Unit) -> Array:
 	var a: float = float(att.info()["a"])
 	if a <= 0.0:
-		return 0.0
+		return [0.0, 0.0, 0.0, 1.0]
 	var d: float = defense_of(def)
-	return win_chance(a / (a + d), att.hp, def.hp)
+	var def_ret: bool = can_retreat(def, att) and retreat_tile(def, att) >= 0
+	return fight_odds(a / (a + d), att.hp, def.hp, can_retreat(att, def), def_ret)
 
 
-## 공격자가 이기면 true 대신 결과 문장을 돌려준다. 진 쪽은 사라진다.
+## 공격자가 이길 확률 (후퇴 포함)
+func attack_odds(att: Unit, def: Unit) -> float:
+	return attack_outcomes(att, def)[0]
+
+
+## 싸움 결과 문장을 돌려준다. 진 쪽은 사라지고, 물러난 쪽은 체력 1로 살아남는다.
 func attack(att: Unit, def: Unit) -> String:
 	var a: float = float(att.info()["a"])
 	if a <= 0.0 or att.mp <= 0:
@@ -894,23 +1187,45 @@ func attack(att: Unit, def: Unit) -> String:
 	var d: float = defense_of(def)
 	var p: float = a / (a + d)
 	var rounds: int = 0
+	var att_ret: bool = can_retreat(att, def)
+	var def_to: int = retreat_tile(def, att) if can_retreat(def, att) else -1
 	# 화면에서 한 합씩 보여 주도록 합마다 누가 맞았는지 남긴다 (true = 방어 쪽이 한 칸 깎임)
 	var fight := {"att": att.id, "def": def.id, "att_tile": att.tile, "def_tile": def.tile,
-			"att_hp": att.hp, "def_hp": def.hp, "rounds": []}
+			"att_hp": att.hp, "def_hp": def.hp, "rounds": [], "retreat": ""}
+	var retreated: Unit = null
 	while att.hp > 0 and def.hp > 0 and rounds < 100:
 		rounds += 1
 		var hit: bool = rng.randf() < p
 		fight["rounds"].append(hit)
 		if hit:
 			def.hp -= 1
+			if def.hp == 1 and def_to >= 0:
+				retreated = def
+				break
 		else:
 			att.hp -= 1
-	fights.append(fight)
+			if att.hp == 1 and att_ret:
+				retreated = att
+				break
 	att.mp = maxi(att.mp - 1, 0)
 	att.acted = true
 	def.acted = true   # 공격받은 턴은 쉰 것으로 치지 않는다
 	att.path.clear()
 	var msg: String
+	if retreated != null:
+		var other: Unit = def if retreated == att else att
+		if retreated == def:
+			fight["retreat"] = "def"
+			fight["retreat_tile"] = def_to
+			_move_to(def, def_to)
+			def.path.clear()
+		else:
+			fight["retreat"] = "att"
+		fights.append(fight)
+		msg = "%s 체력 1을 남기고 %s에게서 물러났습니다 (이동력이 더 높아 후퇴)." % [josa(retreated.name(), "이"), other.name()]
+		note(msg)
+		return msg
+	fights.append(fight)
 	var winner: Unit = att if def.hp <= 0 else def
 	var loser: Unit = def if def.hp <= 0 else att
 	remove_unit(loser)
@@ -954,6 +1269,7 @@ func _take_meat(hunter: Unit, food: int) -> int:
 ## 플레이어가 턴을 마친다: 야영지 성장, 동물 행동, 재생, 다음 턴 준비.
 func end_turn() -> void:
 	_camps_grow()
+	_research_step()
 	_animals_act()
 	_regrow()
 	turn += 1
@@ -963,17 +1279,37 @@ func end_turn() -> void:
 		note("부족이 모두 사라졌습니다.")
 
 
+## 먹고 자라기: 야영지마다 농지·토기 식량이 들어오고 인구와 딸린 일꾼이 먹는다. 그다음 밖의 부족민과
+## 소속 없는 농지 일꾼이 (들고 있는 식량 → 가까운 야영지 창고 순으로) 먹는다. 창고가 바닥나면 인구가 준다.
 func _camps_grow() -> void:
 	for c in camps:
-		var need: int = growth_need(c.pop)
 		c.food += camp_net(c)
-		if c.food < 0:
-			if c.pop > 1:
-				c.pop -= 1
-				c.food = 0
-				note("%s에 식량이 모자라 인구가 줄었습니다 (인구 %d)." % [c.name, c.pop])
+	for f in farms:
+		if f.pop > 0 and owner_camp(f.tile) == null:
+			if not _eat_from_store(f.tile):
+				f.pop = 0
+				note("소속 야영지가 없는 농지의 일꾼이 굶어 떠났습니다.")
+	for u in player_units():
+		if u.carry >= FOOD_PER_POP:
+			u.carry -= FOOD_PER_POP
+		elif not _eat_from_store(u.tile):
+			u.hp -= 1
+			u.acted = true   # 굶은 턴은 쉬어도 회복하지 않는다
+			if u.hp <= 0:
+				remove_unit(u)
+				note("부족민이 굶어 쓰러졌습니다.")
 			else:
-				c.food = 0
+				note("부족민이 먹을 것이 없어 굶었습니다 (체력 %d)." % u.hp)
+	for c in camps.duplicate():
+		var need: int = growth_need(c.pop)
+		if c.food < 0:
+			c.food = 0
+			c.pop -= 1
+			if c.pop <= 0:
+				_remove_camp(c)
+				note("%s에 식량이 바닥나 마지막 사람마저 쓰러졌습니다. 야영지가 사라졌습니다." % c.name)
+			else:
+				note("%s에 식량이 모자라 인구가 줄었습니다 (인구 %d)." % [c.name, c.pop])
 		elif c.food >= need:
 			if c.pop < CAMP_MAX_POP:
 				c.food -= need
@@ -981,8 +1317,34 @@ func _camps_grow() -> void:
 				note("%s의 인구가 늘었습니다 (인구 %d)." % [c.name, c.pop])
 			else:
 				c.food = need
-		if c.pop >= CAMP_MAX_POP and c.food >= growth_need(c.pop):
-			c.food = growth_need(c.pop)
+
+
+## 칸 t 에서 가장 가까운, 식량이 남은 야영지 창고에서 FOOD_PER_POP 만큼 꺼낸다.
+func _eat_from_store(t: int) -> bool:
+	var best: Camp = null
+	var bd: float = -2.0
+	for c in camps:
+		if c.food >= FOOD_PER_POP:
+			var dd: float = hs.centers[c.tile].dot(hs.centers[t])
+			if dd > bd:
+				bd = dd
+				best = c
+	if best == null:
+		return false
+	best.food -= FOOD_PER_POP
+	return true
+
+
+## 다음 턴에 밖의 부족민 (식량을 안 든)과 소속 없는 농지 일꾼이 야영지 창고에서 꺼내 먹을 사람 수 (화면 표시용)
+func store_eaters() -> int:
+	var n: int = 0
+	for u in player_units():
+		if u.carry < FOOD_PER_POP:
+			n += 1
+	for f in farms:
+		if f.pop > 0 and owner_camp(f.tile) == null:
+			n += f.pop
+	return n
 
 
 func _animals_act() -> void:

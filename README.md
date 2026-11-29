@@ -89,6 +89,7 @@
 - `scripts/game.gd`, `game.tscn`: 게임 화면 (맵 테스트를 이어받아 유닛, 야영지, 채집 식량을 얹음)
 - `scripts/game_rules.gd`: 채집, 야영지, 인구, 야생동물, 전투, 턴 규칙
 - `tools/game_check.gd`: 게임 규칙 점검 (`godot --headless -s tools/game_check.gd`)
+- v9.2 규칙: 모든 인구(야영지·농지 일꾼·부족민) 턴당 식량 1, 땅 산출 없음, 야영지 인구당 골드·연구 +1, 농지(농업 필요, 일꾼 1, 식량 +2, 범위 안 가장 가까운 야영지에 딸림), 야영지 범위 1~3칸, 토기(야영지 식량 +1), 이동력이 높은 쪽은 체력 1에서 후퇴.
 - `tools/save_check.gd`: 세이브·불러오기 점검. 저장 → 같은 시드로 다시 만든 세계에 불러오기 → 상태와 이후 턴 진행이 같은지 확인 (`godot --headless -s tools/save_check.gd`)
 - 세이브 파일: `user://saves/` (Windows: `%APPDATA%\Godot\app_userdata\Planet Civ - Map Prototype\saves`). 자동 저장(턴 종료마다), 빠른 저장(F5/F9), 저장 칸 1~3. 세계는 시드로 다시 만들고, 바뀌는 상태(유닛, 야영지, 자원, 식생·시설 레이어, 난수 상태, 카메라)만 저장한다.
 - `tools/stats.gd`: 생물군계 비율을 출력하는 점검용 스크립트 (`godot --headless -s tools/stats.gd`)

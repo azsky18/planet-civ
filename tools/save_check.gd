@@ -28,7 +28,21 @@ func _init() -> void:
 	var a := GameRules.new()
 	a.setup(world(seed_v), seed_v)
 	var first: GameRules.Unit = a.player_units()[0]
-	check(a.found_camp(first) != null, "야영지 세움")
+	var camp0 = a.found_camp(first)
+	check(camp0 != null, "야영지 세움")
+	# v9.1 상태도 저장되는지: 농지, 연구, 골드, 야영지 범위
+	camp0.food = 30
+	camp0.radius = 3
+	a.techs.append("agriculture")
+	a.set_research("pottery")
+	var worker: GameRules.Unit = a.player_units()[0]
+	for j in a.neighbors(camp0.tile):
+		if a.is_land(j) and a.animal_at(j) == null:
+			a._move_to(worker, j)
+			if a.build_farm(worker) != null:
+				break
+	check(a.farms.size() == 1, "농지 세움")
+	a.spawn("tribe", camp0.tile).carry = 9
 	for _t in 6:
 		for u in a.player_units():
 			var j: int = a.neighbors(u.tile)[0]
@@ -48,6 +62,9 @@ func _init() -> void:
 	check(why == "", "불러오기 " + why)
 	check(var_to_str(b.to_save()) == var_to_str(before), "불러온 상태가 저장한 상태와 같음")
 	check(b.units.size() == a.units.size() and b.camps.size() == a.camps.size(), "유닛 %d, 야영지 %d" % [b.units.size(), b.camps.size()])
+	check(b.farms.size() == 1 and b.farm_at(a.farms[0].tile) != null, "농지 복원")
+	check(b.gold == a.gold and b.science == a.science and b.researching == a.researching and b.techs == a.techs and b.has_tech("agriculture"), "골드 %d, 연구 %d, 연구 중 기술, 아는 기술" % [b.gold, b.science])
+	check(b.camps[0].radius == 3, "야영지 범위 복원")
 	check(b.camp_at(a.camps[0].tile) != null, "야영지 칸 찾기")
 	check(b.gen.structure[a.camps[0].tile] == a.gen.structure[a.camps[0].tile], "야영지 시설 레이어")
 	var occ_ok := true
