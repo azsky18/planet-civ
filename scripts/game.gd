@@ -1965,6 +1965,8 @@ func _update_info() -> void:
 		var dfn: int = int(round((rules.terrain_defense(i) - 1.0) * 100.0))
 		if dfn > 0:
 			lines.append("[color=#9a917e]방어[/color] +%d%%" % dfn)
+		if rules.gen.is_river[i] == 1:
+			lines.append("[color=#9a917e]강변: 강 건너 공격받으면 방어 +%d%%[/color]" % int(round(GameRules.RIVER_CROSS_DEFENSE * 100.0)))
 	var r: int = rules.res_kind[i]
 	if r != GameRules.Res.NONE:
 		if rules.res_amt[i] > 0:
@@ -1995,7 +1997,10 @@ func _update_info() -> void:
 			var oo: Array = rules.attack_outcomes(sel_unit, a)
 			var odds: int = int(round(oo[0] * 100.0))
 			var oc: String = "#9fd38a" if odds >= 60 else ("#d9b46a" if odds >= 40 else "#e07a5f")
-			lines.append("공격 승률 [b][color=%s]%d%%[/color][/b]%s" % [oc, odds, "" if rules.is_adjacent(sel_unit.tile, i) else "  [color=#9a917e](곁으로 가야 함)[/color]"])
+			var note: String = "  [color=#9a917e](곁으로 가야 함)[/color]"
+			if rules.is_adjacent(sel_unit.tile, i):
+				note = "  [color=#d9b46a](도하 공격: 방어 +%d%%)[/color]" % int(round(GameRules.RIVER_CROSS_DEFENSE * 100.0)) if rules.river_between(sel_unit.tile, i) else ""
+			lines.append("공격 승률 [b][color=%s]%d%%[/color][/b]%s" % [oc, odds, note])
 			var rpct: int = int(round((oo[1] + oo[2]) * 100.0))
 			if rpct > 0:
 				var who: String = "부족민" if oo[1] > 0.0 else a.name()

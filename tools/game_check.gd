@@ -361,5 +361,34 @@ func _init() -> void:
 	check(gr.count_animals() > gr.animal_target * 0.7, "동물이 다시 생겨 수를 유지")
 	for line in gr.events.slice(-8):
 		print("  ", line)
+	# 강 방어: 강변 칸 자체에는 보정이 없고, 강을 건너 공격받을 때만 +50%
+	var ra: int = -1
+	var rb: int = -1
+	var rc: int = -1
+	for i in g.n:
+		if g.is_river[i] == 0 or not gr.is_land(i):
+			continue
+		var cross: int = -1
+		var dry: int = -1
+		for j in gr.neighbors(i):
+			if not gr.is_land(j):
+				continue
+			if gr.river_between(i, j):
+				cross = j
+			else:
+				dry = j
+		if cross >= 0 and dry >= 0:
+			ra = i
+			rb = cross
+			rc = dry
+			break
+	check(ra >= 0, "강을 사이에 둔 땅 칸 찾음")
+	if ra >= 0:
+		check(gr.river_between(rb, ra), "강 변은 양쪽 칸에서 같게 보임")
+		var dv: GameRules.Unit = gr.spawn("deer", ra)
+		var rbase: float = float(dv.info()["d"]) * gr.terrain_defense(ra)
+		check(is_equal_approx(gr.defense_of(dv, rc), rbase), "강을 건너지 않은 공격: 강 보정 없음")
+		check(is_equal_approx(gr.defense_of(dv, rb), float(dv.info()["d"]) * (gr.terrain_defense(ra) + 0.5)), "도하 공격: 방어 +50%")
+		gr.remove_unit(dv)
 	print("FAILS: %d" % fails)
 	quit(1 if fails > 0 else 0)
