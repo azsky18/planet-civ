@@ -152,6 +152,12 @@ func _scripted(s: String) -> void:
 			_toggle_research()
 		"foodpanel":
 			_toggle_food()
+		"crowd":
+			# 점검용: 첫 야영지 인구를 제한 넘게
+			if not rules.camps.is_empty():
+				rules.camps[0].pop = 5
+				_select_camp(rules.camps[0])
+				_after_action()
 		"farm":
 			# 야영지 곁 빈 칸으로 한 칸 옮겨 농지를 세운다
 			if sel_unit != null and not rules.camps.is_empty():
@@ -1345,12 +1351,15 @@ func _sync_banners() -> void:
 			b = _make_banner(c)
 			_banners[c.tile] = b
 		var need: int = GameRules.growth_need(c.pop)
-		(b.find_child("pop", true, false) as Label).text = str(c.pop)
+		var pl := b.find_child("pop", true, false) as Label
+		pl.text = str(c.pop)
+		# 불만 인구가 있으면 인구 칸을 붉게
+		var psb := pl.get_theme_stylebox("normal") as StyleBoxFlat
+		if psb != null:
+			psb.bg_color = Color("b8402f") if GameRules.camp_unrest(c.pop) > 0 else Color("2f5fb8")
 		(b.find_child("name", true, false) as Label).text = c.name
 		var g: String
-		if c.pop >= GameRules.CAMP_MAX_POP:
-			g = "가득"
-		elif c.last_grow <= 0:
+		if c.last_grow <= 0:
 			g = "정체"
 		else:
 			g = "%d턴" % int(ceil(float(maxi(need - c.food, 0)) / float(c.last_grow)))
@@ -1474,17 +1483,22 @@ func _refresh_selection() -> void:
 		var net: int = rules.camp_net(c)
 		var need: int = GameRules.growth_need(c.pop)
 		var t2: Array = []
-		t2.append("[b]인구[/b] %d/%d   [b]성장[/b] %d/%d (지난 턴 +%d)   [b]배분 순서[/b] 정착지 %d번째" % [c.pop, GameRules.CAMP_MAX_POP, c.food, need, c.last_grow, rules.camps.find(c) + 1])
+		var unrest: int = GameRules.camp_unrest(c.pop)
+		t2.append("[b]인구[/b] %d (일함 %d/%d%s)   [b]성장[/b] %d/%d (지난 턴 +%d)" % [c.pop, GameRules.camp_workers(c.pop), GameRules.CAMP_MAX_POP,
+				(", [color=#e07a5f]불만 %d[/color]" % unrest) if unrest > 0 else "", c.food, need, c.last_grow])
+		t2.append("[color=#9a917e]배분 순서 정착지 %d번째[/color]" % (rules.camps.find(c) + 1))
 		var inc: Dictionary = rules.camp_income(c)
 		var parts: Array = ["농지 %d곳 +%d" % [inc["farms"], inc["farm"]]]
 		if inc["pottery"] > 0:
 			parts.append("토기 +%d" % inc["pottery"])
 		parts.append("먹는 양 −%d (인구 %d%s)" % [inc["eat"], c.pop, (", 농지 일꾼 %d" % inc["workers"]) if inc["workers"] > 0 else ""])
 		t2.append("[color=#9a917e]국가 창고에 %s → 턴당 %+d[/color]" % [", ".join(parts), net])
-		t2.append("[b]골드[/b] +%d   [b]연구[/b] +%d   [b]범위[/b] %d칸" % [GameRules.GOLD_PER_POP * c.pop, GameRules.SCIENCE_PER_POP * c.pop, c.radius])
-		if c.pop >= GameRules.CAMP_MAX_POP:
-			t2.append("[color=#d9a066]인구가 가득 찼습니다. 부족민을 내보내세요.[/color]")
-		elif c.last_grow > 0:
+		t2.append("[b]골드[/b] +%d   [b]연구[/b] +%d   [b]범위[/b] %d칸" % [GameRules.camp_yield(c.pop, GameRules.GOLD_PER_POP), GameRules.camp_yield(c.pop, GameRules.SCIENCE_PER_POP), c.radius])
+		if GameRules.camp_unruly(c.pop):
+			t2.append("[color=#e07a5f]불만 인구가 %d%% 이상이라 골드·연구가 절반입니다. 내보내기 U 로 새 야영지나 농지에 쓰세요.[/color]" % int(GameRules.UNREST_RATIO * 100))
+		elif unrest > 0:
+			t2.append("[color=#d9a066]불만 인구 %d명은 일하지 않고 먹기만 합니다. 내보내기 U 로 쓰세요.[/color]" % unrest)
+		if c.last_grow > 0:
 			t2.append("[color=#9fd38a]지금 속도면 %d턴 뒤 인구 +1[/color]" % int(ceil(float(maxi(need - c.food, 0)) / float(c.last_grow))))
 		else:
 			t2.append("[color=#9a917e]국가 창고에 비축분을 넘는 식량이 있어야 자랍니다 (식량 V)[/color]")

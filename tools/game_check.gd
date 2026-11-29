@@ -207,6 +207,31 @@ func _init() -> void:
 	gr.food_store = 50
 	gr.reserve_turns = 10
 
+	# 제한을 넘는 성장과 불만 인구
+	check(GameRules.growth_need(3) > 10 + 5 * 2 and GameRules.growth_need(4) > GameRules.growth_need(3) + 5, "제한을 넘은 뒤 성장 기준이 가파르게 오름")
+	camp.pop = 3
+	camp.food = 0
+	gr.reserve_turns = 0
+	gr.food_store = 200
+	gr.end_turn()
+	check(camp.pop == 4 and GameRules.camp_unrest(camp.pop) == 1, "제한(3)을 넘어 인구 4, 불만 1")
+	check(GameRules.camp_yield(4, 1) == 3, "불만 1/4 (25%): 일하는 3명만 골드·연구")
+	check(GameRules.camp_yield(5, 1) == 1, "불만 2/5 (40%): 일하는 3명의 절반 (내림)")
+	var rel := gr.release_unit(camp)
+	check(rel != null and camp.pop == 3 and GameRules.camp_unrest(camp.pop) == 0, "불만 인구를 부족민으로 내보냄")
+	gr.remove_unit(rel)
+	camp.pop = 5
+	for f2 in gr.farms:
+		f2.pop = 0
+	gr.food_store = -gr.food_income() + 2   # 들어올 식량 포함 2: 5명 가운데 3명이 못 먹음
+	gr.end_turn()
+	check(camp.pop == 2, "못 먹은 사람 수만큼 인구 감소 (5 → 2, 불만 인구부터)")
+	for f2 in gr.farms:
+		f2.pop = 1
+	camp.pop = 1
+	gr.food_store = 50
+	gr.reserve_turns = 10
+
 	# 후퇴: 이동력이 높은 부족민(2)은 들소(1)를 공격하다 체력 1이 되면 물러난다
 	var deaths: int = 0
 	var retreats: int = 0

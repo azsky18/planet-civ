@@ -27,11 +27,16 @@ extends RefCounted
 ## - 배분 순서: 우선 유닛 → 정착지(camps 배열 순서 = 처음엔 설립 순, 바꿀 수 있음) → 보통 유닛 → 후순위 유닛.
 ##   "유닛을 정착지보다 먼저"를 켜면 유닛 셋 모두 정착지 앞으로. 유닛 등급은 종류별 기본값, 필요하면 유닛마다 바꾼다.
 ##   창고가 모자라 못 먹은 정착지는 인구 -1, 유닛은 휴대 식량을 먹고 그것도 없으면 체력 -1.
+## - v9.4 인구는 제한(CAMP_MAX_POP)을 넘어도 계속 는다. 넘친 인구는 불만 인구: 일하지 않고(골드·연구 없음) 먹기만 한다.
+##   불만 인구 비율이 UNREST_RATIO 이상이면 그 야영지의 골드·연구가 절반. 제한을 넘은 뒤에는 성장 기준이 더 가파르게 오른다.
+##   창고가 모자라면 못 먹은 사람 수만큼 인구가 줄고 (불만 인구부터 사라지는 셈), 불만 인구는 부족민으로 내보내 새 야영지·농지에 쓸 수 있다.
 ## - 성장: 먹고 남은 식량 가운데 비축분(reserve_turns 턴치 소비량)을 넘는 만큼이 정착지 순서대로 성장 칸에 들어간다.
 
 const L := preload("res://scripts/tile_layers.gd")
 
-const CAMP_MAX_POP := 3
+const CAMP_MAX_POP := 3          # 일할 수 있는 인구 (넘는 인구는 불만 인구)
+const UNREST_RATIO := 0.3         # 불만 인구 비율이 이 이상이면 골드·연구 절반
+const OVER_GROWTH_STEP := 10      # 제한을 넘은 뒤 인구 1명마다 성장 기준에 더하는 양
 const CARRY_MAX := 5             # 유닛 휴대 식량
 const SUPPLY_EXTRA := 2          # 보급권 = 야영지 범위 + 이 칸 수
 enum Grade { FIRST, NORMAL, LAST }
@@ -60,7 +65,30 @@ const TECH_ORDER := ["agriculture", "pottery"]
 
 ## 성장에 필요한 식량 (지금 인구 기준)
 static func growth_need(pop: int) -> int:
-	return 10 + 5 * (pop - 1)
+	var need: int = 10 + 5 * (pop - 1)
+	if pop >= CAMP_MAX_POP:
+		need += OVER_GROWTH_STEP * (pop - CAMP_MAX_POP + 1)
+	return need
+
+
+## 일하는 인구와 불만 인구
+static func camp_workers(pop: int) -> int:
+	return mini(pop, CAMP_MAX_POP)
+
+
+static func camp_unrest(pop: int) -> int:
+	return maxi(pop - CAMP_MAX_POP, 0)
+
+
+## 불만 인구가 많아 골드·연구가 절반으로 줄었는가
+static func camp_unruly(pop: int) -> bool:
+	return pop > 0 and float(camp_unrest(pop)) / float(pop) >= UNREST_RATIO
+
+
+## 야영지 하나가 내는 골드·연구 (일하는 인구만, 불만이 크면 절반)
+static func camp_yield(pop: int, per: int) -> int:
+	var v: int = per * camp_workers(pop)
+	return v / 2 if camp_unruly(pop) else v
 
 
 # ---------------------------------------------------------------- 채집 식량
@@ -694,7 +722,7 @@ func join_block_reason(u: Unit) -> String:
 	if c == null:
 		return "야영지 안에 있어야 함"
 	if c.pop >= CAMP_MAX_POP:
-		return "야영지 인구가 가득 참 (최대 %d)" % CAMP_MAX_POP
+		return "일자리가 가득 참 (%d명). 들어가면 불만 인구가 됨" % CAMP_MAX_POP
 	return ""
 
 
@@ -961,14 +989,14 @@ func has_tech(id: String) -> bool:
 func gold_per_turn() -> int:
 	var g: int = 0
 	for c in camps:
-		g += GOLD_PER_POP * c.pop
+		g += camp_yield(c.pop, GOLD_PER_POP)
 	return g
 
 
 func science_per_turn() -> int:
 	var s: int = 0
 	for c in camps:
-		s += SCIENCE_PER_POP * c.pop
+		s += camp_yield(c.pop, SCIENCE_PER_POP)
 	return s
 
 
@@ -1406,14 +1434,15 @@ func _camps_grow() -> void:
 				e["farm"].pop = 0
 				note("소속 야영지가 없는 농지의 일꾼이 굶어 떠났습니다.")
 		elif short > 0:
+			# 못 먹은 사람 수만큼 줄어든다 (넘친 불만 인구부터 사라지는 셈)
 			var c: Camp = e["camp"]
-			c.pop -= 1
+			c.pop -= mini(short, c.pop)
 			if c.pop <= 0:
 				food_store += c.food
 				_remove_camp(c)
 				note("%s에 먹을 것이 없어 마지막 사람마저 쓰러졌습니다. 야영지가 사라졌습니다." % c.name)
 			else:
-				note("국가 창고가 바닥나 %s 인구가 줄었습니다 (인구 %d)." % [c.name, c.pop])
+				note("국가 창고가 바닥나 %s에서 %d명이 굶어 죽었습니다 (인구 %d)." % [c.name, short, c.pop])
 	for u in player_units():
 		if not fed.has(u):
 			_unit_hungry(u)
@@ -1433,8 +1462,6 @@ func _camps_grow() -> void:
 	var spare: int = maxi(food_store - reserve_amount(), 0)
 	for c in camps:
 		c.last_grow = 0
-		if c.pop >= CAMP_MAX_POP:
-			continue
 		var give: int = mini(spare, growth_need(c.pop) - c.food)
 		if give > 0:
 			c.food += give
@@ -1444,7 +1471,10 @@ func _camps_grow() -> void:
 		if c.food >= growth_need(c.pop):
 			c.food = 0
 			c.pop += 1
-			note("%s의 인구가 늘었습니다 (인구 %d)." % [c.name, c.pop])
+			if c.pop > CAMP_MAX_POP:
+				note("%s의 인구가 늘었지만 일자리가 없어 불만 인구가 %d명이 되었습니다 (인구 %d)." % [c.name, camp_unrest(c.pop), c.pop])
+			else:
+				note("%s의 인구가 늘었습니다 (인구 %d)." % [c.name, c.pop])
 
 
 ## 창고에서 먹지 못한 유닛: 휴대 식량을 먹고, 그것도 없으면 체력 -1
