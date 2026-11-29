@@ -4,6 +4,7 @@ extends "res://scripts/main.gd"
 
 ## class_name 대신 preload: 에디터가 전역 클래스 목록을 아직 갱신하지 않은 PC 에서도 바로 실행되도록
 const GameRules := preload("res://scripts/game_rules.gd")
+const SaveStore := preload("res://scripts/save_store.gd")
 
 var rules: GameRules
 var marks := Node3D.new()
@@ -33,6 +34,9 @@ var sel_buttons := HBoxContainer.new()
 var msg_lbl := Label.new()
 var over_lbl := Label.new()
 var help_panel: PanelContainer
+var save_panel: PanelContainer
+var save_list := VBoxContainer.new()
+var seed_now: int = 0
 var info_panel: PanelContainer
 var log_panel := PanelContainer.new()
 var hp_row := HBoxContainer.new()
@@ -70,7 +74,25 @@ func _ready() -> void:
 		elif a.begins_with("--play="):
 			script_steps = Array(a.substr(7).split(","))
 	await get_tree().process_frame
-	await _new_game(seed_v)
+	# 처음 화면이나 게임 안에서 불러오기를 골랐으면 그 세이브로 시작한다
+	var pending: String = ""
+	if Engine.has_meta(SaveStore.PENDING_KEY):
+		pending = Engine.get_meta(SaveStore.PENDING_KEY)
+		Engine.remove_meta(SaveStore.PENDING_KEY)
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--load="):
+			pending = a.substr(7)
+	var loaded := false
+	if pending != "":
+		var data: Dictionary = SaveStore.read(pending)
+		if data.is_empty():
+			_say("세이브를 읽지 못해 새 게임을 시작합니다.")
+		else:
+			loaded = await _new_game(int(data["header"]["seed"]), data["body"])
+			if loaded:
+				_say("%s 불러왔습니다." % GameRules.josa(SaveStore.SLOT_NAMES.get(pending, pending), "을"))
+	if not loaded:
+		await _new_game(seed_v)
 	for s in script_steps:
 		_scripted(s)
 	_update_camera()
@@ -115,6 +137,10 @@ func _scripted(s: String) -> void:
 						break
 		"next":
 			_select_next()
+		"save":
+			_save_to("quick")
+		"savepanel":
+			_toggle_save_panel()
 		"gather":
 			_act_gather()
 		"release":
@@ -142,7 +168,8 @@ func _scripted(s: String) -> void:
 						break
 
 
-func _new_game(seed_v: int) -> void:
+## save 가 있으면 같은 시드로 세계를 만든 뒤 저장된 상태를 되살린다. 되살렸으면 true.
+func _new_game(seed_v: int, save: Dictionary = {}) -> bool:
 	busy = true
 	msg_lbl.text = "세계를 만드는 중..."
 	await get_tree().process_frame
@@ -154,8 +181,18 @@ func _new_game(seed_v: int) -> void:
 	gen.generate(hs)
 	view.gen = gen
 	current_level = 6
+	seed_now = seed_v
 	rules = GameRules.new()
-	rules.setup(gen, seed_v)
+	var restored := false
+	if not save.is_empty():
+		var why: String = rules.load_save(gen, save.get("rules", {}))
+		if why == "":
+			restored = true
+		else:
+			push_warning("세이브 불러오기 실패: " + why)
+			rules = GameRules.new()
+	if not restored:
+		rules.setup(gen, seed_v)
 	view.rebuild()
 	view.recolor()
 	_make_meshes()
@@ -164,11 +201,83 @@ func _new_game(seed_v: int) -> void:
 	dist = 1.16
 	dist_target = 1.16
 
+	if restored:
+		var cam: Dictionary = save.get("camera", {})
+		yaw = float(cam.get("yaw", yaw))
+		pitch = float(cam.get("pitch", pitch))
+		dist = float(cam.get("dist", dist))
+		dist_target = dist
+
 	_update_camera()
 	busy = false
 	msg_lbl.text = "시드 %d" % seed_v
 	_select_next()
 	_refresh_hud()
+	return restored
+
+
+# ---------------------------------------------------------------- 저장·불러오기
+
+func _save_to(slot: String, quiet: bool = false) -> bool:
+	if rules == null or busy:
+		return false
+	var header := {"seed": seed_now, "turn": rules.turn, "pop": rules.population(), "build": BUILD.split(" ")[0]}
+	var body := {"rules": rules.to_save(), "camera": {"yaw": yaw, "pitch": pitch, "dist": dist_target}}
+	var err: String = SaveStore.write(slot, header, body)
+	if err != "":
+		_say("저장하지 못했습니다: " + err)
+		return false
+	if not quiet:
+		_say("%s에 저장했습니다 (%d턴)." % [SaveStore.SLOT_NAMES.get(slot, slot), rules.turn])
+	if save_panel != null and save_panel.visible:
+		_fill_save_list()
+	return true
+
+
+## 장면을 새로 열어 깨끗한 상태에서 불러온다 (지도 위 표시를 하나하나 지우지 않아도 된다).
+func _load_from(slot: String) -> void:
+	if busy:
+		return
+	if SaveStore.header(slot).is_empty():
+		_say("%s 비어 있습니다." % GameRules.josa(SaveStore.SLOT_NAMES.get(slot, slot), "은"))
+		return
+	Engine.set_meta(SaveStore.PENDING_KEY, slot)
+	get_tree().change_scene_to_file("res://game.tscn")
+
+
+func _toggle_save_panel() -> void:
+	save_panel.visible = not save_panel.visible
+	if save_panel.visible:
+		help_panel.visible = false
+		_fill_save_list()
+
+
+func _fill_save_list() -> void:
+	for c in save_list.get_children():
+		c.queue_free()
+	for slot in SaveStore.SLOTS:
+		var h: Dictionary = SaveStore.header(slot)
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 10)
+		save_list.add_child(row)
+		var name_l := Label.new()
+		name_l.text = SaveStore.SLOT_NAMES[slot]
+		name_l.custom_minimum_size = Vector2(86, 0)
+		name_l.add_theme_color_override("font_color", UI_GOLD)
+		row.add_child(name_l)
+		var desc := Label.new()
+		desc.text = SaveStore.describe(h)
+		desc.custom_minimum_size = Vector2(300, 0)
+		desc.add_theme_font_size_override("font_size", 13)
+		desc.add_theme_color_override("font_color", UI_TEXT if not h.is_empty() else UI_MUTED)
+		row.add_child(desc)
+		# 자동 저장 칸은 턴을 마칠 때마다 게임이 쓰므로 손으로 저장하지 않는다
+		var sb := _button("저장", func(): _save_to(slot), slot != "auto" and not rules.game_over)
+		sb.custom_minimum_size = Vector2(64, 0)
+		row.add_child(sb)
+		var lb := _button("불러오기", func(): _load_from(slot), not h.is_empty())
+		lb.custom_minimum_size = Vector2(80, 0)
+		row.add_child(lb)
 
 
 # ---------------------------------------------------------------- 화면 구성
@@ -603,6 +712,7 @@ func _setup_ui() -> void:
 	sub.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	sub.mouse_filter = Control.MOUSE_FILTER_PASS
 	tr.add_child(sub)
+	tr.add_child(_button("저장·불러오기 (F5/F9)", _toggle_save_panel, true, "F5 빠른 저장, F9 빠른 불러오기"))
 	tr.add_child(_button("조작법 (F1)", _toggle_help))
 	tr.add_child(_button("처음 화면 (Esc)", _to_menu))
 
@@ -739,7 +849,7 @@ func _setup_ui() -> void:
 			["B", "야영지 세우기"], ["G", "채집"], ["J", "야영지에 합류"], ["U", "부족민 내보내기"],
 			["N / Tab", "다음 부족민"], ["Space", "이번 턴 쉬기 (체력 1칸 회복)"], ["Enter", "턴 종료"],
 			["드래그 / 휠", "회전 / 확대·축소"], ["Q / E", "시점 돌리기"], ["C", "고른 곳으로 시점 이동"],
-			["F1", "이 창 여닫기"], ["Esc", "처음 화면"]]:
+			["F5 / F9", "빠른 저장 / 빠른 불러오기"], ["F1", "이 창 여닫기"], ["Esc", "처음 화면"]]:
 		var k := Label.new()
 		k.text = pair[0]
 		k.add_theme_color_override("font_color", UI_GOLD)
@@ -747,6 +857,35 @@ func _setup_ui() -> void:
 		var v := Label.new()
 		v.text = pair[1]
 		grid.add_child(v)
+
+	# 저장·불러오기 판: 칸마다 저장 / 불러오기 단추
+	save_panel = PanelContainer.new()
+	save_panel.add_theme_stylebox_override("panel", _panel_style(0.95))
+	save_panel.set_anchors_preset(Control.PRESET_CENTER)
+	save_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	save_panel.grow_vertical = Control.GROW_DIRECTION_BOTH
+	save_panel.visible = false
+	root.add_child(save_panel)
+	var sv := VBoxContainer.new()
+	sv.add_theme_constant_override("separation", 8)
+	save_panel.add_child(sv)
+	var st := Label.new()
+	st.text = "저장 · 불러오기"
+	st.add_theme_font_override("font", font_title)
+	st.add_theme_font_size_override("font_size", 20)
+	st.add_theme_color_override("font_color", UI_GOLD)
+	sv.add_child(st)
+	sv.add_child(HSeparator.new())
+	save_list.add_theme_constant_override("separation", 6)
+	sv.add_child(save_list)
+	var hint := Label.new()
+	hint.text = "턴을 마칠 때마다 자동 저장됩니다. 불러오면 지금 진행은 사라집니다."
+	hint.add_theme_font_size_override("font_size", 12)
+	hint.add_theme_color_override("font_color", UI_MUTED)
+	sv.add_child(hint)
+	var close_b := _button("닫기 (Esc)", _toggle_save_panel)
+	close_b.size_flags_horizontal = Control.SIZE_SHRINK_END
+	sv.add_child(close_b)
 
 	over_lbl.add_theme_font_override("font", font_title)
 	over_lbl.add_theme_font_size_override("font_size", 40)
@@ -1155,6 +1294,8 @@ func _end_turn() -> void:
 	_sync_marks()
 	_select_next()
 	_refresh_hud()
+	if not rules.game_over:
+		_save_to("auto", true)
 
 
 func _select_camp(c: GameRules.Camp) -> void:
@@ -1272,8 +1413,14 @@ func _unhandled_input(event: InputEvent) -> void:
 					_look_at_tile(sel_camp.tile)
 			KEY_F1:
 				_toggle_help()
+			KEY_F5:
+				_save_to("quick")
+			KEY_F9:
+				_load_from("quick")
 			KEY_ESCAPE:
-				if help_panel.visible:
+				if save_panel.visible:
+					save_panel.visible = false
+				elif help_panel.visible:
 					help_panel.visible = false
 				else:
 					_to_menu()
