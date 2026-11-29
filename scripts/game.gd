@@ -1965,6 +1965,7 @@ func _update_info() -> void:
 		var dfn: int = int(round((rules.terrain_defense(i) - 1.0) * 100.0))
 		if dfn > 0:
 			lines.append("[color=#9a917e]방어[/color] +%d%%" % dfn)
+		lines.append("[color=#9a917e]고도[/color] %d m  [color=#9a917e](낮은 곳에서 치면 300m마다 방어 +25%%, 최대 +75%%)[/color]" % int(round(maxf(rules.gen.height_m(i), 0.0))))
 		if rules.gen.is_river[i] == 1:
 			lines.append("[color=#9a917e]강변: 강 건너 공격받으면 방어 +%d%%[/color]" % int(round(GameRules.RIVER_CROSS_DEFENSE * 100.0)))
 	var r: int = rules.res_kind[i]
@@ -1999,7 +2000,13 @@ func _update_info() -> void:
 			var oc: String = "#9fd38a" if odds >= 60 else ("#d9b46a" if odds >= 40 else "#e07a5f")
 			var note: String = "  [color=#9a917e](곁으로 가야 함)[/color]"
 			if rules.is_adjacent(sel_unit.tile, i):
-				note = "  [color=#d9b46a](도하 공격: 방어 +%d%%)[/color]" % int(round(GameRules.RIVER_CROSS_DEFENSE * 100.0)) if rules.river_between(sel_unit.tile, i) else ""
+				var bits: Array = []
+				var up: int = int(round(rules.uphill_defense(i, sel_unit.tile) * 100.0))
+				if up > 0:
+					bits.append("오르막 +%d%%" % up)
+				if rules.river_between(sel_unit.tile, i):
+					bits.append("도하 +%d%%" % int(round(GameRules.RIVER_CROSS_DEFENSE * 100.0)))
+				note = "  [color=#d9b46a](방어 %s)[/color]" % ", ".join(bits) if not bits.is_empty() else ""
 			lines.append("공격 승률 [b][color=%s]%d%%[/color][/b]%s" % [oc, odds, note])
 			var rpct: int = int(round((oo[1] + oo[2]) * 100.0))
 			if rpct > 0:
