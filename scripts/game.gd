@@ -1488,7 +1488,7 @@ func _refresh_selection() -> void:
 				(", [color=#e07a5f]불만 %d[/color]" % unrest) if unrest > 0 else "", int(c.growth * 100.0), rate * 100.0, GameRules.POLICY_NAMES[c.policy]])
 		t2.append("[color=#9a917e]배분 순서 정착지 %d번째[/color]" % (rules.camps.find(c) + 1))
 		var inc: Dictionary = rules.camp_income(c)
-		var parts: Array = ["농지 %d곳 +%d" % [inc["farms"], inc["farm"]]]
+		var parts: Array = ["모닥불 +%d" % inc["fire"], "농지 %d곳 +%d" % [inc["farms"], inc["farm"]]]
 		if inc["pottery"] > 0:
 			parts.append("토기 +%d" % inc["pottery"])
 		parts.append("먹는 양 −%d (인구 %d%s)" % [inc["eat"], c.pop, (", 농지 일꾼 %d" % inc["workers"]) if inc["workers"] > 0 else ""])

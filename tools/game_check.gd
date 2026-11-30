@@ -74,18 +74,18 @@ func _init() -> void:
 	# 국가 식량 창고: 모든 인구가 턴마다 1. 땅은 산출이 없다.
 	check(b.carry == GameRules.START_CARRY, "처음 부족민은 휴대 식량 %d" % GameRules.START_CARRY)
 	check(gr.food_store == GameRules.START_CARRY, "야영지를 세운 부족민의 식량은 국가 창고로")
-	check(gr.camp_net(camp) == -1, "인구 1 야영지, 농지 없음: 턴당 −1")
+	check(gr.camp_net(camp) == 0, "인구 1 야영지, 농지 없음: 모닥불 +1, 먹는 양 −1 → 턴당 0")
 	check(gr.in_supply(b.tile), "야영지 칸은 보급권")
 	gr.reserve_turns = 10
 	var s0: int = gr.food_store
 	var c0: int = b.carry
 	gr.end_turn()
-	check(gr.food_store == s0 - 2 and b.carry == c0, "보급권 안: 야영지 인구와 부족민 모두 창고에서 먹음 (휴대 식량은 그대로)")
+	check(gr.food_store == s0 + 1 - 2 and b.carry == c0, "보급권 안: 모닥불 +1, 야영지 인구와 부족민 모두 창고에서 먹음 (휴대 식량은 그대로)")
 	check(gr.gold == 1 and gr.science == 1, "야영지 인구 1: 골드 +1, 연구 +1")
 	b.carry = 1
 	gr.food_store = 10
 	gr.end_turn()
-	check(b.carry == GameRules.CARRY_MAX and gr.food_store == 10 - 2 - 4, "보급권 안 유닛은 턴 끝에 휴대 식량을 가득 채움")
+	check(b.carry == GameRules.CARRY_MAX and gr.food_store == 10 + 1 - 2 - 4, "보급권 안 유닛은 턴 끝에 휴대 식량을 가득 채움")
 	# 보급권 밖은 휴대 식량만
 	var far_t: int = -1
 	var big: Dictionary = gr.within(camp.tile, camp.radius + GameRules.SUPPLY_EXTRA + 2)
@@ -98,7 +98,7 @@ func _init() -> void:
 	gr._move_to(b, far_t)
 	gr.food_store = 10
 	gr.end_turn()
-	check(b.carry == GameRules.CARRY_MAX - 1 and gr.food_store == 9, "보급권 밖: 휴대 식량에서 1, 창고는 야영지만")
+	check(b.carry == GameRules.CARRY_MAX - 1 and gr.food_store == 10, "보급권 밖: 휴대 식량에서 1, 창고는 야영지만 (모닥불 +1 −1)")
 	b.carry = 0
 	gr.end_turn()
 	check(b.hp == 2, "보급권 밖에서 휴대 식량이 없으면 체력 −1")
@@ -132,7 +132,7 @@ func _init() -> void:
 		check(gr.food_store == 6, "일꾼이 들고 있던 식량이 국가 창고로")
 		check(g.structure[ft] == TileLayers.Struct.FARM, "경작지 시설 레이어")
 		check(gr.owner_camp(ft) == camp, "농지가 가장 가까운 야영지에 딸림")
-		check(gr.camp_net(camp) == 0 and gr.food_income() == 2, "농지 +2, 인구 1과 일꾼 1이 먹어 −2")
+		check(gr.camp_net(camp) == 1 and gr.food_income() == 3, "농지 +2, 모닥불 +1, 인구 1과 일꾼 1이 먹어 −2")
 		var spare := gr.spawn("tribe", ft)
 		check(gr.farm_join_block_reason(spare) != "", "농지 일꾼은 최대 1")
 		gr.remove_unit(spare)
@@ -155,7 +155,7 @@ func _init() -> void:
 			gr.food_store = 20
 			gr.end_turn()
 		check(gr.has_tech("pottery"), "토기를 깨침")
-		check(gr.camp_net(camp) == 1, "토기: 야영지 식량 +1 → 턴당 +1")
+		check(gr.camp_net(camp) == 2, "토기: 야영지 식량 +1 → 턴당 +2")
 		gr.food_store = 3
 		var out := gr.release_farm(farm)
 		check(out != null and farm.pop == 0 and gr.farm_at(ft) == farm and out.carry == 3, "농지 일꾼 내보내기, 창고에서 휴대 식량 챙김")
