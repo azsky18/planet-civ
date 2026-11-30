@@ -61,6 +61,9 @@ const FARM_MAX_POP := 1
 const GOLD_PER_POP := 1          # 야영지 인구 1명당
 const SCIENCE_PER_POP := 1
 const POTTERY_FOOD := 1          # 토기: 야영지마다 턴당 식량 +1
+const FIRE_FOOD := 1             # 모닥불: 야영지마다 턴당 식량 +1 (문명3 도시 칸처럼 야영지 자체가 내는 몫)
+const PREY_RETURN_CHANCE := 0.2  # 야영지 사냥터에 먹잇감이 없을 때 턴마다 한 마리가 찾아올 확률
+const PREY_RETURN_MIN := 3       # 찾아오는 먹잇감은 야영지에서 이 칸 수 이상 떨어진 곳에 나타난다
 
 ## 기술. req 는 먼저 알아야 하는 기술들.
 const TECHS := {
@@ -97,7 +100,7 @@ const RES_SHORT := ["", "밀", "쌀", "열매", "물고기", "조개"]
 ## 한 번 채집하면 그 자리의 양을 모두 거둔다 (한 턴에 끝). 야생 곡물은 사냥감(사슴 6, 멧돼지 8, 들소 12)보다
 ## 훨씬 적게 주는 대신 위험이 없다. 다 거둔 곳은 REGROW_TURNS 턴 뒤에 다시 차오른다.
 const RES_MAX := [0, 3, 3, 2, 4, 2]
-const REGROW_TURNS := [0, 12, 12, 8, 6, 8]
+const REGROW_TURNS := [0, 8, 8, 5, 4, 5]
 const RES_COLORS := [Color(0, 0, 0), Color("e6c34a"), Color("f2eedc"), Color("b0466e"), Color("4aa3e0"), Color("e89a8a")]
 
 
@@ -443,25 +446,25 @@ func _res_for(i: int) -> int:
 		if gen.relief[i] == 2 or tb == L.TempBand.POLAR:
 			return Res.NONE
 		if v == L.Veg.GRASS and tb == L.TempBand.TEMPERATE and gen.moist[i] != L.Moist.ARID \
-				and rng.randf() < (0.05 if gen.moist[i] == L.Moist.SEMI else 0.03):
+				and rng.randf() < (0.10 if gen.moist[i] == L.Moist.SEMI else 0.07):
 			return Res.WHEAT
 		if gen.temperature[i] >= 16.0 and gen.moist[i] == L.Moist.HUMID and gen.relief[i] == 0 \
-				and (v == L.Veg.WETLAND or (v == L.Veg.GRASS and gen.is_river[i] == 1)) and rng.randf() < 0.18:
+				and (v == L.Veg.WETLAND or (v == L.Veg.GRASS and gen.is_river[i] == 1)) and rng.randf() < 0.25:
 			return Res.RICE
-		if v == L.Veg.FOREST and rng.randf() < 0.06:
+		if v == L.Veg.FOREST and rng.randf() < 0.12:
 			return Res.BERRY
 		return Res.NONE
 	if gen.temp_band[i] == L.TempBand.POLAR or gen.veg[i] == L.Veg.ICE:
 		return Res.NONE
 	if b == L.Base.LAKE:
-		return Res.FISH if rng.randf() < 0.15 else Res.NONE
+		return Res.FISH if rng.randf() < 0.25 else Res.NONE
 	if b == L.Base.SHALLOW:
 		var coast := false
 		for j in neighbors(i):
 			coast = coast or is_land(j)
-		if coast and rng.randf() < 0.06:
+		if coast and rng.randf() < 0.12:
 			return Res.SHELL
-		if rng.randf() < 0.05:
+		if rng.randf() < 0.08:
 			return Res.FISH
 	return Res.NONE
 
@@ -577,7 +580,7 @@ func _ensure_start_food() -> void:
 		if res_kind[j] != Res.NONE and j != start_tile:
 			have += 1
 	for j in near:
-		if have >= 3:
+		if have >= 4:
 			break
 		if j == start_tile or res_kind[j] != Res.NONE:
 			continue
@@ -861,13 +864,13 @@ func camp_income(c: Camp) -> Dictionary:
 		farm += FARM_FOOD * f.pop
 		workers += f.pop
 	var pot: int = POTTERY_FOOD if has_tech("pottery") else 0
-	return {"farm": farm, "pottery": pot, "eat": FOOD_PER_POP * (c.pop + workers), "workers": workers, "farms": fl.size()}
+	return {"farm": farm, "pottery": pot, "fire": FIRE_FOOD, "eat": FOOD_PER_POP * (c.pop + workers), "workers": workers, "farms": fl.size()}
 
 
 ## 야영지 하나의 턴당 식량 수지 (대는 양 - 먹는 양)
 func camp_net(c: Camp) -> int:
 	var inc: Dictionary = camp_income(c)
-	return inc["farm"] + inc["pottery"] - inc["eat"]
+	return inc["farm"] + inc["pottery"] + inc["fire"] - inc["eat"]
 
 
 ## 국가 창고에 턴마다 들어오는 식량
@@ -875,7 +878,7 @@ func food_income() -> int:
 	var n: int = 0
 	for c in camps:
 		var inc: Dictionary = camp_income(c)
-		n += inc["farm"] + inc["pottery"]
+		n += inc["farm"] + inc["pottery"] + inc["fire"]
 	return n
 
 
@@ -1681,6 +1684,32 @@ func _regrow() -> void:
 			tries += 1
 			if _try_spawn_animal(false):
 				want -= 1
+	_prey_return()
+
+
+## 사냥으로 비운 야영지 사냥터(보급권 + 1칸)에 먹잇감이 하나도 없으면 가끔 한 마리가 바깥에서 찾아온다.
+func _prey_return() -> void:
+	for c in camps:
+		var area: Dictionary = within(c.tile, c.radius + SUPPLY_EXTRA + 1)
+		var have := false
+		for j in area:
+			var a: Unit = animal_at(j)
+			if a != null and a.side() == Side.PREY:
+				have = true
+				break
+		if have or rng.randf() >= PREY_RETURN_CHANCE:
+			continue
+		var opts: Array = []
+		for j in area:
+			if area[j] >= PREY_RETURN_MIN and unit_at(j) == null and camp_at(j) == null and not _near_players(j, 2):
+				for k in ["deer", "boar", "bison"]:
+					if habitat_ok(k, j):
+						opts.append([j, k])
+		if opts.is_empty():
+			continue
+		var pick: Array = opts[rng.randi() % opts.size()]
+		spawn(pick[1], pick[0])
+		note("%s 사냥터에 %s 나타났습니다." % [c.name, josa(KINDS[pick[1]]["name"], "이")])
 
 
 func _start_player_turn() -> void:
