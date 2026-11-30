@@ -351,6 +351,134 @@ func _make_elevation() -> void:
 			elevation[i] = pow(e / max(emax - sea, 1e-4), 1.35)  # 저지대가 많은 고도 분포
 		else:
 			elevation[i] = -pow(-e / max(sea - emin, 1e-4), 0.8)
+	_make_tablelands()
+
+
+# ---------------------------------------------------------------- 고원 융기 (v10.1)
+# 판 경계 노이즈만으로는 꼭대기가 평평한 고지대가 거의 생기지 않는다.
+# 대륙 안쪽 몇 군데를 덩어리째 들어 올리고 꼭대기를 평평하게 고른다.
+# 덩어리의 바깥 한 줄은 바깥 땅과 높이 차가 커서 비탈(구릉·산지)이 되고,
+# 그 안쪽은 평지로 남아 '비탈로 둘러싸인 평평한 덩어리' = 고원이 된다.
+# 메사(작은 탁상지)와 대고원(넓은 탁상지) 두 종류.
+const MESA_PER_LAND := 1100          # 육지 칸 이만큼마다 메사 하나
+const TABLELAND_PER_LAND := 4500     # 육지 칸 이만큼마다 대고원 하나
+const MESA_TILES := Vector2i(10, 32)
+const TABLELAND_TILES := Vector2i(50, 170)
+const MESA_LIFT_M := Vector2(900.0, 1500.0)      # 덩어리 안 가장 높은 곳보다 이만큼 위가 꼭대기
+const TABLELAND_LIFT_M := Vector2(800.0, 1300.0)  # 덩어리 높이 70% 분위보다 이만큼 위
+const TOP_ROUGH_M := 45.0            # 꼭대기 기복 (평지 기준 250m 보다 훨씬 작게)
+const TOP_TILT_M := 120.0            # 꼭대기 전체의 기울기 (물이 한쪽으로 빠지게)
+const TALUS := Vector2(0.0, 0.25)
+const SEED_MAX_M := 1600.0          # 이보다 높은 곳에서는 덩어리를 시작하지 않는다     # 바로 바깥 칸을 높이 차의 이 비율만큼 올려 비탈 자락을 만든다
+
+
+func _make_tablelands() -> void:
+	var r := RandomNumberGenerator.new()
+	r.seed = seed_value * 7919 + 13
+	# 해안에서 칸 수 거리 (물에서 BFS)
+	var cdist := PackedInt32Array()
+	cdist.resize(n)
+	cdist.fill(-1)
+	var q := PackedInt32Array()
+	var land: int = 0
+	for i in n:
+		if elevation[i] < 0.0:
+			cdist[i] = 0
+			q.append(i)
+		else:
+			land += 1
+	var head: int = 0
+	while head < q.size():
+		var a: int = q[head]
+		head += 1
+		for k in range(hs.nb_offsets[a], hs.nb_offsets[a + 1]):
+			var b: int = hs.nb_list[k]
+			if cdist[b] == -1:
+				cdist[b] = cdist[a] + 1
+				q.append(b)
+	var used := PackedByteArray()      # 1 = 이미 고원 덩어리, 2 = 그 둘레 (다른 덩어리가 붙지 않게)
+	used.resize(n)
+	var shape := _noise(9.0, 3, 61)
+	var rough := _noise(18.0, 2, 62)
+	var plan := []
+	for _m in maxi(1, land / MESA_PER_LAND):
+		plan.append(false)
+	for _t in maxi(1, land / TABLELAND_PER_LAND):
+		plan.append(true)
+	for big in plan:
+		var target: int = r.randi_range(TABLELAND_TILES.x, TABLELAND_TILES.y) if big else r.randi_range(MESA_TILES.x, MESA_TILES.y)
+		var margin: int = 4 if big else 3
+		# 시작 칸: 해안에서 충분히 떨어지고 아직 안 쓴 칸
+		var seed_tile: int = -1
+		for _try in 400:
+			var c: int = r.randi_range(0, n - 1)
+			# 이미 험한 산지 위에는 올리지 않는다 (산 위에 또 쌓이면 너무 높아짐)
+			if cdist[c] >= margin + (3 if big else 1) and used[c] == 0 and elevation[c] * LAND_HEIGHT_M < SEED_MAX_M:
+				seed_tile = c
+				break
+		if seed_tile < 0:
+			continue
+		# 노이즈 가중 우선 확장으로 울퉁불퉁한 덩어리
+		var mem := PackedInt32Array()
+		var inq := {}
+		var heap := _Heap.new()
+		heap.push(0.0, seed_tile)
+		inq[seed_tile] = true
+		var c0: Vector3 = hs.centers[seed_tile]
+		while heap.size() > 0 and mem.size() < target:
+			var a: int = heap.pop()
+			mem.append(a)
+			for k in range(hs.nb_offsets[a], hs.nb_offsets[a + 1]):
+				var b: int = hs.nb_list[k]
+				if inq.has(b) or cdist[b] < margin or used[b] != 0:
+					continue
+				inq[b] = true
+				var d: float = hs.centers[b].distance_to(c0)
+				heap.push(d * 40.0 + shape.get_noise_3dv(hs.centers[b]) * 1.5 + r.randf() * 0.3, b)
+		if mem.size() < target * 2 / 3:
+			continue
+		var hs_m := PackedFloat32Array()
+		for a in mem:
+			hs_m.append(elevation[a] * LAND_HEIGHT_M)
+		hs_m.sort()
+		var top: float
+		if big:
+			top = hs_m[int(0.7 * (hs_m.size() - 1))] + r.randf_range(TABLELAND_LIFT_M.x, TABLELAND_LIFT_M.y)
+		else:
+			top = hs_m[hs_m.size() - 1] + r.randf_range(MESA_LIFT_M.x, MESA_LIFT_M.y)
+		top = minf(top, LAND_HEIGHT_M * 0.85)
+		var tilt := Vector3(r.randfn(), r.randfn(), r.randfn()).normalized()
+		var radius: float = 0.0
+		for a in mem:
+			radius = maxf(radius, hs.centers[a].distance_to(c0))
+		var in_set := {}
+		for a in mem:
+			in_set[a] = true
+		for a in mem:
+			var p: Vector3 = hs.centers[a]
+			var t: float = (p - c0).dot(tilt) / maxf(radius, 1e-4)
+			var hm: float = top + t * TOP_TILT_M * 0.5 + rough.get_noise_3dv(p) * TOP_ROUGH_M
+			elevation[a] = maxf(elevation[a], hm / LAND_HEIGHT_M)
+			used[a] = 1
+		# 둘레: 비탈 자락 + 다른 덩어리 접근 금지
+		var talus: float = r.randf_range(TALUS.x, TALUS.y)
+		for a in mem:
+			for k in range(hs.nb_offsets[a], hs.nb_offsets[a + 1]):
+				var b: int = hs.nb_list[k]
+				if in_set.has(b) or used[b] != 0:
+					continue
+				used[b] = 2
+				if elevation[b] >= 0.0:
+					var gap: float = top / LAND_HEIGHT_M - elevation[b]
+					if gap > 0.0:
+						elevation[b] += gap * talus
+		for a in mem:
+			for k in range(hs.nb_offsets[a], hs.nb_offsets[a + 1]):
+				var b: int = hs.nb_list[k]
+				for k2 in range(hs.nb_offsets[b], hs.nb_offsets[b + 1]):
+					var c: int = hs.nb_list[k2]
+					if used[c] == 0:
+						used[c] = 3
 
 
 # ---------------------------------------------------------------- 기온
