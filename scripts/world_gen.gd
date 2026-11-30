@@ -895,6 +895,30 @@ func relief_name(i: int) -> String:
 	return RELIEF_NAMES[relief[i]]
 
 
+## 칸 이름 (v10.3 표기 체계): "기복 지형 · 물가 · 물가".
+## 땅 칸은 기복(평지/구릉/산지/고원)과 지형(표시 이름)을 항상 쓰고,
+## 물가 표시(강변, 호숫가, 해안)는 해당하는 것만 이 순서로 붙인다. 물 칸은 표시 이름만.
+func tile_name(i: int) -> String:
+	if not _is_dry_land(i):
+		return BIOME_NAMES[biome[i]]
+	var parts: Array = ["%s %s" % [relief_name(i), BIOME_NAMES[biome[i]]]]
+	var lake_nb := false
+	var sea_nb := false
+	for k in range(hs.nb_offsets[i], hs.nb_offsets[i + 1]):
+		var j: int = hs.nb_list[k]
+		if is_lake[j] == 1:
+			lake_nb = true
+		elif elevation[j] < 0.0:
+			sea_nb = true
+	if is_river[i] == 1:
+		parts.append("강변")
+	if lake_nb:
+		parts.append("호숫가")
+	if sea_nb:
+		parts.append("해안")
+	return " · ".join(parts)
+
+
 func _is_dry_land(i: int) -> bool:
 	return elevation[i] >= 0.0 and is_lake[i] == 0
 

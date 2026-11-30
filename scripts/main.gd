@@ -5,7 +5,7 @@ const LEVELS := [5, 6, 7]
 const LEVEL_LABELS := ["작게 (10,242칸)", "보통 (40,962칸)", "크게 (163,842칸, 느림)"]
 const MODE_LABELS := ["지형", "고도", "기온", "강수량", "판 구조", "기압과 바람", "식생"]
 ## 화면에 표시되는 빌드 이름. PC에서 어떤 버전이 실행 중인지 확인하는 용도.
-const BUILD := "v10.2 칸 이름의 '강'을 '강변'으로 + v10.1 대륙 안쪽에 꼭대기가 평평한 메사·대고원을 솟게 해 고원이 지도마다 10여 곳 생김"
+const BUILD := "v10.3 칸 이름을 '기복 지형 · 물가'로 통일 (예: 평지 초원, 구릉 평원 · 강변 · 해안) + v10.2 강→강변 + v10.1 메사·대고원 융기"
 const COMPASS := ["북", "북동", "동", "남동", "남", "남서", "서", "북서"]
 
 var hs := HexSphere.new()
@@ -794,7 +794,7 @@ func _update_info() -> void:
 	view.set_hover(i)
 	var lat: float = rad_to_deg(gen.lat_of(i))
 	var lon: float = rad_to_deg(gen.lon_of(i))
-	var name_: String = WorldGen.BIOME_NAMES[gen.biome[i]]
+	var name_: String = gen.tile_name(i)
 	var hm: float = gen.height_m(i)
 	var w: Vector3 = gen.wind[i]
 	var en: Array = WorldGen.east_north(gen.hs.centers[i])
