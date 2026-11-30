@@ -1533,16 +1533,9 @@ func _refresh_selection() -> void:
 			sel_body.text = "[color=#9a917e]움직일 부족민 %d명. N 으로 다음 부족민을 고르세요.[/color]" % _movable_count()
 
 
-## 칸 이름: 생물군 + 기복 + 물 (문명3 의 "초원 (강)" 처럼 짧게)
+## 칸 이름: WorldGen.tile_name 규칙 (기복 지형 · 물가)
 func _terrain_name(i: int) -> String:
-	if not rules.is_land(i):
-		return "호수" if gen.is_lake[i] == 1 else "바다"
-	var parts: Array = [WorldGen.BIOME_NAMES[gen.biome[i]]]
-	if gen.relief[i] > 0 or gen.plateau[i] == 1:
-		parts.append(gen.relief_name(i))
-	if gen.is_river[i] == 1:
-		parts.append("강변")
-	return " · ".join(parts)
+	return gen.tile_name(i)
 
 
 # ---------------------------------------------------------------- 행동
