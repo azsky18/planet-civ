@@ -1541,7 +1541,7 @@ func _terrain_name(i: int) -> String:
 	if gen.relief[i] > 0 or gen.plateau[i] == 1:
 		parts.append(gen.relief_name(i))
 	if gen.is_river[i] == 1:
-		parts.append("강")
+		parts.append("강변")
 	return " · ".join(parts)
 
 
